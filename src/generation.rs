@@ -21,6 +21,7 @@ use crate::engine::{ChromeEngine, NetworkResponseEvent, ensure_runtime_ok, valid
 use crate::errors::{NotSignedIn, OutcomeUnknown};
 use crate::project::{ensure_flow_store, ensure_project_workspace_root};
 use crate::queue::{JobResult, ProgressCallback, SceneParams};
+use crate::window_state::keep_page_rendering;
 
 /// Batchexecute RPC IDs associated with Google Flow generation requests.
 const BATCH_GENERATION_RPC_IDS: &[&str] = &[
@@ -146,6 +147,7 @@ async fn apply_generation_controls(
     enforce_settings: bool,
 ) -> Result<serde_json::Value> {
     validate_local_files(scene.frames.as_deref(), "Reference image").await?;
+    let page_hidden = keep_page_rendering(engine).await.unwrap_or(false);
 
     let mode = generation_mode(scene.mode.as_deref())?;
     let aspect = scene.aspect.as_deref().unwrap_or("16:9");
@@ -258,6 +260,7 @@ async fn apply_generation_controls(
     engine.click_mutation(&submit_res).await?;
     if let Some(obj) = submit_res.as_object_mut() {
         obj.insert("setup".to_string(), res);
+        obj.insert("page_hidden".to_string(), json!(page_hidden));
         if let Some(settings) = setup_res.get("settings") {
             obj.insert("settings".to_string(), settings.clone());
         }
@@ -282,6 +285,7 @@ fn format_submit_progress(prefix: &str, submit_res: &serde_json::Value) -> Strin
     let method = str_or(Some(submit_res), "method", "unknown");
     let hit_tag = str_or(Some(submit_res), "hit_tag", "none");
     let hit_inside_btn = bool_or(Some(submit_res), "hit_inside_btn");
+    let page_hidden = bool_or(Some(submit_res), "page_hidden");
     let composer = str_or(setup, "composer", "unknown");
     let qa_mode = str_or(setup, "qa_mode", "unknown");
     let prompt_tier = str_or(setup, "prompt_tier", "unknown");
@@ -304,7 +308,7 @@ fn format_submit_progress(prefix: &str, submit_res: &serde_json::Value) -> Strin
         .unwrap_or_else(|| "none".to_string());
 
     format!(
-        "{prefix} (method={method}, composer={composer}, qa_mode={qa_mode}, prompt_tier={prompt_tier}, prompt_len={prompt_len}, settings_open={settings_open}, settings={settings}, hit_tag={hit_tag}, hit_inside_btn={hit_inside_btn})"
+        "{prefix} (method={method}, composer={composer}, qa_mode={qa_mode}, prompt_tier={prompt_tier}, prompt_len={prompt_len}, settings_open={settings_open}, settings={settings}, hit_tag={hit_tag}, hit_inside_btn={hit_inside_btn}, page_hidden={page_hidden})"
     )
 }
 

@@ -38,6 +38,7 @@ mod service;
 mod tile_menu;
 mod upload;
 mod voices;
+mod window_state;
 mod write_gate;
 
 use clap::Parser;

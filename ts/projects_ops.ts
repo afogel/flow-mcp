@@ -67,6 +67,11 @@ export async function projectsOp(req: ProjectsOpRequest): Promise<unknown> {
     let lastCount = -1;
     let stableTicks = 0;
     for (let i = 0; i < 60; i++) {
+      // The home page walkthrough of build 20261214 can select another tab after the first check.
+      if (await showProjectsTab()) {
+        lastCount = -1;
+        stableTicks = 0;
+      }
       const loading = Boolean(
         document.querySelector(
           "flow-loading-page, .projects-loading-container",
