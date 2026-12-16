@@ -318,21 +318,38 @@ export function characterLookMedia(
 }
 
 /**
+ * Closes the walkthrough of the Flow home page when it shows.
+ * The walkthrough selects other tabs and covers the page. Skip marks it as seen in the profile.
+ */
+function dismissHomeWalkthrough(): boolean {
+  const card = document.querySelector("flow-home-walkthrough-card");
+  if (!card) return false;
+  const skip = Array.from(card.querySelectorAll("button")).find((el) => elText(el) === "Skip");
+  if (!skip) return false;
+  skip.click();
+  return true;
+}
+
+/**
  * Selects the Projects tab on the Flow home page when the page has tabs.
  * Newer builds open the home page on a Quick Flows tab that has no project grid.
+ * Returns true when the function changed the page, so that a caller can read the grid again.
  */
-export async function showProjectsTab(): Promise<void> {
+export async function showProjectsTab(): Promise<boolean> {
+  const dismissed = dismissHomeWalkthrough();
+  if (dismissed) await delay(200);
   const tab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) =>
     (el.getAttribute("aria-controls") || "").endsWith("panel-projects"),
   );
   if (!(tab instanceof HTMLElement) || tab.getAttribute("aria-selected") === "true") {
-    return;
+    return dismissed;
   }
   tab.click();
   for (let i = 0; i < 40; i++) {
-    if (document.querySelector("flow-projects-grid")) return;
+    if (document.querySelector("flow-projects-grid")) return true;
     await delay(100);
   }
+  return true;
 }
 
 /** Waits for `ms` milliseconds before resolving. */
