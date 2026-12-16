@@ -3,10 +3,8 @@
 
 //! Streamable HTTP transport for the MCP server, with optional bearer token authentication.
 //!
-//! Without a token, the server listens only on a loopback address and keeps the `Host` header
-//! check of `rmcp` against DNS rebinding. With a token, each request must send
-//! `Authorization: Bearer <token>`, and the server accepts any `Host` header, so that other
-//! computers can connect.
+//! The server accepts native clients using a loopback HTTP authority, including through an IAP
+//! TCP tunnel. When configured, the bearer token is required on every request.
 
 use anyhow::{Context, Result};
 use axum::extract::{Request, State};
@@ -38,24 +36,32 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Rejects with HTTP 403 a request that does not send `Authorization: Bearer <token>` with the correct token.
-async fn require_token(State(token): State<Arc<str>>, request: Request, next: Next) -> Response {
-    let authorized = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|given| constant_time_eq(given.as_bytes(), token.as_bytes()));
-    if authorized {
-        next.run(request).await
-    } else {
-        // 403 without `WWW-Authenticate`: MCP clients start an OAuth flow on 401, which this server does not support.
-        (
-            StatusCode::FORBIDDEN,
-            "Missing or wrong bearer token. Send Authorization: Bearer <token>.",
-        )
-            .into_response()
+/// Rejects browser origins and checks the bearer token when one is configured.
+async fn guard_request(
+    State(token): State<Option<Arc<str>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.headers().contains_key(header::ORIGIN) {
+        return (StatusCode::FORBIDDEN, "Browser origins are not allowed.").into_response();
     }
+    if let Some(token) = token {
+        let authorized = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .is_some_and(|given| constant_time_eq(given.as_bytes(), token.as_bytes()));
+        if !authorized {
+            // A 401 would start an OAuth flow, which this server does not support.
+            return (
+                StatusCode::FORBIDDEN,
+                "Missing or wrong bearer token. Send Authorization: Bearer <token>.",
+            )
+                .into_response();
+        }
+    }
+    next.run(request).await
 }
 
 /// Serves `server` over Streamable HTTP at `<addr>/mcp` until `shutdown` completes.
@@ -73,23 +79,22 @@ pub(crate) async fn serve_http(
         );
     }
 
-    let mut config = StreamableHttpServerConfig::default();
-    if options.token.is_some() {
-        config = config.disable_allowed_hosts();
-    }
+    let config =
+        StreamableHttpServerConfig::default().with_allowed_hosts(["localhost", "127.0.0.1", "::1"]);
     let cancel = config.cancellation_token.clone();
+    let server = server.restrict_http_tools();
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
         Arc::new(LocalSessionManager::default()),
         config,
     );
-    let mut router = axum::Router::new().nest_service(MCP_PATH, service);
-    if let Some(token) = options.token {
-        router = router.layer(middleware::from_fn_with_state(
-            Arc::<str>::from(token),
-            require_token,
-        ));
-    }
+    let router =
+        axum::Router::new()
+            .nest_service(MCP_PATH, service)
+            .layer(middleware::from_fn_with_state(
+                options.token.map(Arc::<str>::from),
+                guard_request,
+            ));
 
     let listener = tokio::net::TcpListener::bind(options.addr)
         .await

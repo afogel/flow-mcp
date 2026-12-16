@@ -1,7 +1,7 @@
 // Copyright 2026 ByteLand Technology Limited
 // SPDX-License-Identifier: MIT
 
-//! Model Context Protocol (MCP) stdio server adapter powered by `rmcp`.
+//! Model Context Protocol (MCP) server adapter powered by `rmcp`.
 
 use anyhow::Result;
 use rmcp::{
@@ -22,16 +22,16 @@ use std::sync::Arc;
 use tokio::time::Duration;
 
 use crate::agent::AgentParams;
-use crate::assets::{AssetsParams, DownloadParams, RenameParams, TrashParams};
+use crate::assets::{AssetAction, AssetsParams, DownloadParams, RenameParams, TrashParams};
 use crate::auth::LoginParams;
 use crate::background::BackgroundTasks;
 use crate::characters::{CharacterEditParams, CharacterParams, VoicesParams};
 use crate::collections::CollectionsParams;
 use crate::db::{DOWNLOAD_ASSET_RESOURCE_PREFIX, DOWNLOAD_RESOURCE_PREFIX, DownloadsParams};
 use crate::generation::{EditParams, GenerateParams};
-use crate::project::{NewProjectParams, ProjectsParams, StatusParams};
+use crate::project::{NewProjectParams, ProjectsAction, ProjectsParams, StatusParams};
 use crate::queue::{JobIdParams, WaitParams};
-use crate::scenes::{ScenesParams, VideoParams};
+use crate::scenes::{ScenesAction, ScenesParams, VideoAction, VideoParams};
 use crate::service::{self, FlowService, ResourceReadError};
 use crate::voices::VoicePreviewParams;
 
@@ -40,6 +40,27 @@ const PATIENCE_MS: u64 = 45_000;
 
 /// Maximum resource entries returned per `resources/list` page.
 const RESOURCE_PAGE_SIZE: usize = 100;
+
+/// Tools available to HTTP clients. A new tool must be reviewed before adding it here.
+const HTTP_TOOLS: &[&str] = &[
+    "flow_assets",
+    "flow_cancel",
+    "flow_character",
+    "flow_characters",
+    "flow_download",
+    "flow_downloads",
+    "flow_edit",
+    "flow_generate",
+    "flow_new_project",
+    "flow_projects",
+    "flow_retry",
+    "flow_scenes",
+    "flow_status",
+    "flow_video",
+    "flow_voice_preview",
+    "flow_voices",
+    "flow_wait",
+];
 
 /// MCP server that routes tool calls to [`FlowService`] over standard input and output or HTTP.
 #[derive(Clone)]
@@ -50,6 +71,8 @@ pub(crate) struct FlowMcpServer {
     tool_router: ToolRouter<Self>,
     /// Results of tool calls that continued after the inline wait limit.
     background: BackgroundTasks,
+    /// Whether tool calls use the restricted HTTP policy.
+    restricted_http: bool,
 }
 
 impl FlowMcpServer {
@@ -59,7 +82,26 @@ impl FlowMcpServer {
             service,
             tool_router: Self::tool_router(),
             background: BackgroundTasks::default(),
+            restricted_http: false,
         }
+    }
+
+    /// Removes local-only tools from both the HTTP tool list and dispatcher.
+    pub(crate) fn restrict_http_tools(mut self) -> Self {
+        self.restricted_http = true;
+        for tool in self.tool_router.list_all() {
+            if !HTTP_TOOLS.contains(&tool.name.as_ref()) {
+                self.tool_router.remove_route(tool.name.as_ref());
+            }
+        }
+        self
+    }
+
+    /// Returns a tool error for an action that requires local access.
+    fn local_only() -> CallToolResult {
+        CallToolResult::error(vec![ContentBlock::text(
+            "This action requires local access. For media references over HTTP, use project asset IDs.",
+        )])
     }
 
     /// Serializes `value` as pretty JSON inside an MCP tool success result.
@@ -206,16 +248,29 @@ impl FlowMcpServer {
     }
 
     /// Lists, creates, opens, renames, or deletes Google Flow projects.
-    #[tool(description = "List, create, open, rename, or delete Google Flow projects.")]
+    #[tool(
+        description = "List, create, open, rename, or delete Google Flow projects. HTTP allows list, create, and open."
+    )]
     async fn flow_projects(&self, Parameters(req): Parameters<ProjectsParams>) -> CallToolResult {
+        if self.restricted_http
+            && !matches!(
+                req.action,
+                ProjectsAction::List | ProjectsAction::Create | ProjectsAction::Open
+            )
+        {
+            return Self::local_only();
+        }
         Self::format_result(self.service.projects(req).await)
     }
 
     /// Lists assets or uploads local images and videos to the active Google Flow project.
     #[tool(
-        description = "List or upload assets in the active Google Flow project. Use list with optional query, kind, collection, and limit filters. Use upload with local image or video file paths."
+        description = "List or upload assets in the active Google Flow project. Use list with optional query, kind, collection, and limit filters. Upload requires local access."
     )]
     async fn flow_assets(&self, Parameters(req): Parameters<AssetsParams>) -> CallToolResult {
+        if self.restricted_http && req.action != AssetAction::List {
+            return Self::local_only();
+        }
         Self::format_result(self.service.assets(req).await)
     }
 
@@ -278,9 +333,17 @@ impl FlowMcpServer {
 
     /// Queries, inspects, reads chunks from, prunes, deletes, or clears local downloads.
     #[tool(
-        description = "List, inspect, read binary chunks, prune, delete, or clear locally downloaded media files."
+        description = "List, inspect, read binary chunks, prune, delete, or clear locally downloaded media files. HTTP allows list, get, and read_chunk."
     )]
     async fn flow_downloads(&self, Parameters(req): Parameters<DownloadsParams>) -> CallToolResult {
+        if self.restricted_http
+            && !matches!(
+                req.action.as_deref(),
+                None | Some("list" | "get" | "read_chunk")
+            )
+        {
+            return Self::local_only();
+        }
         Self::format_result(self.service.downloads(req).await)
     }
 
@@ -291,8 +354,13 @@ impl FlowMcpServer {
     }
 
     /// Queues an image or video generation job in Google Flow.
-    #[tool(description = "Queue an image or video generation job in Google Flow.")]
+    #[tool(
+        description = "Queue an image or video generation job in Google Flow. Use project asset IDs for media references over HTTP."
+    )]
     async fn flow_generate(&self, Parameters(req): Parameters<GenerateParams>) -> CallToolResult {
+        if self.restricted_http && req.frames.as_ref().is_some_and(|files| !files.is_empty()) {
+            return Self::local_only();
+        }
         Self::format_result(self.service.generate(req).await)
     }
 
@@ -311,22 +379,40 @@ impl FlowMcpServer {
     }
 
     /// Lists, creates, adds clips to, renames, or trashes Google Flow scenes.
-    #[tool(description = "List, create, add clips to, rename, or trash Google Flow scenes.")]
+    #[tool(
+        description = "List, create, add clips to, rename, or trash Google Flow scenes. HTTP allows list, create, and add_clips."
+    )]
     async fn flow_scenes(&self, Parameters(req): Parameters<ScenesParams>) -> CallToolResult {
+        if self.restricted_http
+            && !matches!(
+                req.action,
+                ScenesAction::List | ScenesAction::Create | ScenesAction::AddClips
+            )
+        {
+            return Self::local_only();
+        }
         Self::format_result(self.service.scenes(req).await)
     }
 
     /// Trims a video immediately or queues a video extension job.
-    #[tool(description = "Trim a Google Flow video immediately or queue a video extension job.")]
+    #[tool(
+        description = "Trim a Google Flow video immediately or queue a video extension job. HTTP allows extend."
+    )]
     async fn flow_video(&self, Parameters(req): Parameters<VideoParams>) -> CallToolResult {
+        if self.restricted_http && req.action != VideoAction::Extend {
+            return Self::local_only();
+        }
         Self::format_result(self.service.video(req).await)
     }
 
     /// Queues a character reference sheet job in the active Google Flow project.
     #[tool(
-        description = "Queue a character reference sheet job in the active Google Flow project."
+        description = "Queue a character reference sheet job in the active Google Flow project. Use project asset IDs for media references over HTTP."
     )]
     async fn flow_character(&self, Parameters(req): Parameters<CharacterParams>) -> CallToolResult {
+        if self.restricted_http && req.refs.as_ref().is_some_and(|files| !files.is_empty()) {
+            return Self::local_only();
+        }
         Self::format_result(self.service.character(req).await)
     }
 

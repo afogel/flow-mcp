@@ -71,6 +71,20 @@ Add `@flow-mcp/cli` to your MCP stdio client configuration (`mcpServers`):
 }
 ```
 
+## Streamable HTTP over IAP
+
+Use a native MCP client through an IAP TCP tunnel, with a local URL such as
+`http://127.0.0.1:8765/mcp`. The server accepts loopback HTTP hostnames and rejects
+requests that carry a browser `Origin` header. When configured, send
+`FLOW_MCP_HTTP_TOKEN` as a bearer token on each request. The token is required to
+bind outside loopback. Restrict network access to IAP when binding on a VM.
+
+HTTP clients can generate and edit media, work with existing project assets,
+and retrieve managed downloads. Supply project asset IDs for media references.
+Use local stdio or the CLI for file uploads, session administration, and
+destructive operations. HTTP clients share the signed-in Flow account and can
+still spend its generation credits.
+
 ## Agent plugins
 
 Install an agent plugin to let an agent use `flow-mcp` without manual setup. The plugin registers the MCP server and adds a skill for the check before work, the one-time Google sign-in, job waiting, and credit safety.
