@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.18.0](https://github.com/ByteLandTechnology/flow-mcp/compare/v2.17.1...v2.18.0) (2026-12-17)
+
+
+### Features
+
+* **flow:** support Flow front end build 20261214.08_p0 ([ecfb4bd](https://github.com/ByteLandTechnology/flow-mcp/commit/ecfb4bd11b0ba8950dae2f87f5e63cc8ad3885a8))
+* **flow:** support Flow front end build 20261215.16_p0 ([#108](https://github.com/ByteLandTechnology/flow-mcp/issues/108)) ([d85b4c7](https://github.com/ByteLandTechnology/flow-mcp/commit/d85b4c722ef31408b25b98f773293b134b0047dc))
+
+
+### Bug Fixes
+
+* **flow:** keep the Projects tab during the home page walkthrough ([1e5b50a](https://github.com/ByteLandTechnology/flow-mcp/commit/1e5b50ac3fcafe1a6cd26739b838044f1a581b45))
+* **flow:** read the character editor class nv on build 20261214.08_p0 ([b9e6a97](https://github.com/ByteLandTechnology/flow-mcp/commit/b9e6a97b8dc985c07b4abeb1f932d181ff8980be))
+* **flow:** read the tile query and mutator of build 20261214.08_p0 ([6db9185](https://github.com/ByteLandTechnology/flow-mcp/commit/6db9185401e7d9783d191b790c24d2ff14f5028f))
+
+## [2.17.1](https://github.com/ByteLandTechnology/flow-mcp/compare/v2.17.0...v2.17.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **flow:** keep the page rendering in a minimized window ([79026b7](https://github.com/ByteLandTechnology/flow-mcp/commit/79026b74bb35885f002a5bf733d6cec5edd21710))
+
 ## [2.17.0](https://github.com/ByteLandTechnology/flow-mcp/compare/v2.16.0...v2.17.0) (2026-12-15)
 
 

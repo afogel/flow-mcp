@@ -13,6 +13,7 @@ import { DECEMBER_10_BUILD } from "./frontend_dec10";
 import { DECEMBER_10_P4_BUILD } from "./frontend_dec10_p4";
 import { DECEMBER_13_BUILD } from "./frontend_dec13";
 import { DECEMBER_14_BUILD } from "./frontend_dec14";
+import { DECEMBER_15_BUILD } from "./frontend_dec15";
 
 /** Field names for the collection write requests of one build. */
 export interface CollectionWriteFormat {
@@ -628,6 +629,7 @@ const VERIFIED_BUILDS: ReadonlyMap<string, FrontendBuild> = new Map<string, Fron
   DECEMBER_10_P4_BUILD,
   DECEMBER_13_BUILD,
   DECEMBER_14_BUILD,
+  DECEMBER_15_BUILD,
 ]);
 
 /** Returns the exact label published by the active page. */
