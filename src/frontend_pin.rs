@@ -23,8 +23,8 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Response headers that do not apply to a saved or changed body.
 const BODY_HEADERS: &[&str] = &["content-encoding", "content-length", "transfer-encoding"];
 
-/// Script that answers a lazy module request when the base script already holds the module.
-const EMPTY_SCRIPT: &str = "\"use strict\";\n";
+/// Maximum number of unique missed script URLs kept in pin status.
+const MAX_MISSED_SCRIPTS: usize = 10;
 
 /// State of the front-end pin for one Chrome process.
 #[derive(Default)]
@@ -33,14 +33,18 @@ struct PinState {
     live_build: Option<String>,
     /// Build label of the snapshot that answered the newest page document, if a snapshot answered it.
     pinned_build: Option<String>,
+    /// Storage format version of the active pinned snapshot, if a snapshot answered the page.
+    snapshot_version: Option<u32>,
     /// Build label of the capture that runs now.
     capturing: Option<String>,
     /// Message of the newest capture or pin failure.
     last_error: Option<String>,
     /// Reason why the newest page document did not get a saved build, when the pin did not confirm a verified live build.
     skip_reason: Option<String>,
-    /// Number of script requests on pinned pages that the snapshot did not hold.
+    /// Number of script requests on the active pinned page that the snapshot did not hold.
     script_misses: u64,
+    /// Unique URLs of recent script misses on the active pinned page, without query strings.
+    missed_scripts: Vec<String>,
 }
 
 /// Saves verified Flow front-end builds and pins pages to them.
@@ -87,11 +91,13 @@ impl FrontendPin {
             "enabled": true,
             "live_build": state.live_build,
             "pinned_build": state.pinned_build,
+            "snapshot_version": state.snapshot_version,
             "snapshots": snapshot_builds(),
             "capturing": state.capturing,
             "last_error": state.last_error,
             "skip_reason": state.skip_reason,
             "script_misses": state.script_misses,
+            "missed_scripts": state.missed_scripts,
         })
     }
 
@@ -148,15 +154,23 @@ impl PagePin {
         self.pinned.lock().ok().and_then(|pinned| pinned.clone())
     }
 
-    /// Sets the snapshot of this page, and records its build label in the shared state.
+    /// Sets the snapshot of this page and resets per-page pin diagnostics in the shared state.
     fn set_pinned(&self, snapshot: Option<Arc<Snapshot>>) {
         let build = snapshot
             .as_ref()
             .map(|snapshot| snapshot.manifest.build.clone());
+        let version = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.manifest.format_version);
         if let Ok(mut pinned) = self.pinned.lock() {
             *pinned = snapshot;
         }
-        self.shared.update(|state| state.pinned_build = build);
+        self.shared.update(|state| {
+            state.pinned_build = build;
+            state.snapshot_version = version;
+            state.script_misses = 0;
+            state.missed_scripts.clear();
+        });
     }
 
     /// Answers one `Fetch.requestPaused` event, or lets the request continue.
@@ -274,33 +288,45 @@ impl PagePin {
         Ok(true)
     }
 
-    /// Answers the base script and lazy module requests of the pinned build.
+    /// Answers the base script, `md=1` metadata, and lazy module requests of the pinned build.
     async fn answer_script(&self, cdp: &CdpTransport, request_id: &str, url: &str) -> Result<bool> {
         let Some(snapshot) = self.pinned() else {
             return Ok(false);
         };
-        let headers = [
-            Header {
-                name: "content-type".to_string(),
-                value: "text/javascript; charset=UTF-8".to_string(),
-            },
-            Header {
-                name: "cache-control".to_string(),
-                value: "no-store".to_string(),
-            },
-        ];
-        if url == snapshot.manifest.base_url {
-            let reader = Arc::clone(&snapshot);
-            let script = off_runtime(move || reader.base_with_modules()).await??;
+        let reader = Arc::clone(&snapshot);
+        let requested = url.to_string();
+        if let Some(script) = off_runtime(move || reader.answer_script(&requested)).await?? {
+            let headers = [
+                Header {
+                    name: "content-type".to_string(),
+                    value: "text/javascript; charset=UTF-8".to_string(),
+                },
+                Header {
+                    name: "cache-control".to_string(),
+                    value: "no-store".to_string(),
+                },
+                Header {
+                    name: "access-control-allow-origin".to_string(),
+                    value: "*".to_string(),
+                },
+                Header {
+                    name: "cross-origin-resource-policy".to_string(),
+                    value: "cross-origin".to_string(),
+                },
+            ];
             fulfill(cdp, request_id, &headers, &script).await?;
             return Ok(true);
         }
-        if snapshot.holds_lazy_request(url) {
-            fulfill(cdp, request_id, &headers, EMPTY_SCRIPT.as_bytes()).await?;
-            return Ok(true);
-        }
         // The request continues to the network, so the page can get a script of a different build.
-        self.shared.update(|state| state.script_misses += 1);
+        let clean_url = url.split(['?', '#']).next().unwrap_or(url).to_string();
+        self.shared.update(|state| {
+            state.script_misses += 1;
+            if state.missed_scripts.len() < MAX_MISSED_SCRIPTS
+                && !state.missed_scripts.contains(&clean_url)
+            {
+                state.missed_scripts.push(clean_url);
+            }
+        });
         Ok(false)
     }
 
