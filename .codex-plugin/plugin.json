@@ -1,6 +1,6 @@
 {
   "name": "flow-mcp",
-  "version": "2.18.0",
+  "version": "2.19.0",
   "description": "Drive Google Flow (Veo and Imagen) from an agent: images, videos, characters, voices, edits, scenes, and Flow Agent chat.",
   "author": {
     "name": "ByteLand Technology Limited"

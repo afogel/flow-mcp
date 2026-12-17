@@ -903,15 +903,17 @@ pub(crate) fn checked_runtime_result(mut result: Value) -> Result<Value> {
 /// Use it when the caller reads more fields of the result. `checked_runtime_result` is for
 /// a result that the caller returns.
 pub(crate) fn ensure_runtime_ok(result: &Value, what: &str) -> Result<()> {
-    anyhow::ensure!(
-        result.get("ok").and_then(Value::as_bool) == Some(true),
-        "{what}: {}",
-        result
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-    );
-    Ok(())
+    if result.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let error = result
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    match result.get("detail").and_then(Value::as_str) {
+        Some(detail) => anyhow::bail!("{what}: {error}: {detail}"),
+        None => anyhow::bail!("{what}: {error}"),
+    }
 }
 
 /// Queries live browser instances and passes them to the specified runtime binder.

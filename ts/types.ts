@@ -493,6 +493,8 @@ export interface GenerationConfig {
   asset_ids?: string[] | null;
   /** Character names or IDs attached as ingredients. */
   characters?: string[] | null;
+  /** Name, handle, or ID of one account style pack. Images only. */
+  style_pack?: string | null;
   /** Video sub-type (`frames` or `ingredients`). */
   video_type?: string | null;
   /** Video duration label. */
@@ -705,6 +707,12 @@ export interface FlowMcpRuntime {
     timeoutMs?: number | null,
     bypassCache?: boolean,
   ) => Promise<ResolvedMediaResult>;
+  /** Reads the server state (done, pending, or not created) of media IDs and the credit balance. */
+  lookupMedia: (queries: import("./media_lookup").MediaQuery[]) => Promise<unknown>;
+  /** Returns visible snackbar texts that tell of a failed or refused generation. */
+  generationNotices: () => string[];
+  /** Lists the style packs of the account. */
+  listStylePacks: typeof import("./style_packs").listStylePacks;
   /** Configures generation mode, video type, aspect ratio, count, duration, resolution, and model. */
   setupGeneration: (cfg: GenerationConfig) => Promise<{ ok: boolean; error?: string }>;
   /** Attaches ingredient assets or characters and writes the generation prompt. */

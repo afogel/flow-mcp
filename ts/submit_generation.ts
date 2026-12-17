@@ -5,6 +5,7 @@
 
 import { readAngularTooltip } from "./angular";
 import { findComposerWarning } from "./composer";
+import { agentComposerSelector, directCommandGuard } from "./direct_command";
 import { delay, elText, isVisibleEnabled } from "./dom";
 
 /** Finds the enabled Start generation button, uncovers it if needed, and returns its viewport point. */
@@ -55,6 +56,9 @@ export async function submitGeneration(): Promise<unknown> {
       cy = r.top + r.height / 2;
       hit = document.elementFromPoint(cx, cy);
     }
+    // The click must not send an Agent turn. Check the direct command again before the click.
+    const lost = onEditPage ? null : directCommandGuard();
+    if (lost) return { ok: false, error: lost, detail: method };
     return {
       ok: true,
       method,
@@ -66,8 +70,10 @@ export async function submitGeneration(): Promise<unknown> {
   }
 
   const onEditPage = /\/edit\//.test(location.pathname || "");
-  const agentSelector =
-    "flow-agent-panel, .agent-panel-wrapper, flow-creative-agent-prompt-box";
+  // In the Agent-first layout without a direct command, Start generation sends an Agent turn.
+  const notDirect = onEditPage ? null : directCommandGuard();
+  if (notDirect) return { ok: false, error: notDirect };
+  const agentSelector = agentComposerSelector();
   const scopedSelectors = onEditPage
     ? [
         'flow-edit-video-prompt-box button[aria-label="Start generation"]',

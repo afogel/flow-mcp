@@ -17,7 +17,8 @@ use crate::collections::{FlowCollection, find_collection};
 use crate::db::FlowDb;
 use crate::download::eval_resolve_media_url;
 use crate::engine::ChromeEngine;
-use crate::project::{ensure_flow_store, read_snapshot};
+use crate::project::{ensure_flow_store, open_project, read_snapshot};
+use crate::project_route::project_id_from_url;
 use crate::project_store::{ProjectStoreSession, rebind_current_store};
 use crate::tile_menu::{rename_through_menu, tile_state, trash_through_menu};
 
@@ -128,12 +129,17 @@ pub(crate) struct AssetsParams {
     /// Case-insensitive substring that matches asset ID, name, or prompt.
     pub(crate) query: Option<String>,
     /// Asset kind filter: "image", "video", "audio", "scene", "character", or "all" (default).
+    /// "style_pack" lists the style packs of the account instead (preset looks such as
+    /// "Golden hour"); `query` and `limit` apply, and no project needs to be open.
     pub(crate) kind: Option<String>,
     /// Collection filter: collection ID, name substring, "all", "none", or "uncollected".
     pub(crate) collection: Option<String>,
     /// Maximum number of assets to return (at least 1).
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
+    /// Open the project again before the list when true, so assets that the Flow Agent made
+    /// appear. Fails while a media job or Agent turn is active. Default is false.
+    pub(crate) refresh: Option<bool>,
     /// Resolve missing media URLs when true. Default is true.
     pub(crate) resolve_urls: Option<bool>,
 }
@@ -148,9 +154,14 @@ pub(crate) struct RenameParams {
 /// Parameters for `flow_download`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub(crate) struct DownloadParams {
-    /// Exact asset ID, exact name, or case-insensitive asset substring to download.
+    /// Asset ID, media ID (for example, from a Flow Agent turn), exact name, or
+    /// case-insensitive name substring to download.
     #[serde(rename = "match")]
     pub(crate) r#match: String,
+    /// File path for the download, relative to the downloads folder, such as
+    /// "ep01/shot03.mp4". An absolute path and ".." are refused. Without an extension,
+    /// the file gets the extension of the media. Missing folders are made.
+    pub(crate) save_as: Option<String>,
 }
 
 /// Parameters for `flow_trash`.
@@ -274,8 +285,8 @@ async fn read_project_assets(engine: &ChromeEngine) -> Result<ProjectAssetsSnaps
 
 /// Returns the assets of the first match rule that selects one asset or more.
 ///
-/// The rules, in order, are: exact ID, exact name, name substring, ID substring, and,
-/// when `include_prompt` is true, prompt substring. All rules but the exact ID ignore case.
+/// The rules, in order, are: exact ID, exact media ID, exact name, name substring, ID substring,
+/// and, when `include_prompt` is true, prompt substring. The substring and name rules ignore case.
 fn matching_assets<'a>(
     assets: &'a [FlowAsset],
     match_str: &str,
@@ -286,8 +297,9 @@ fn matching_assets<'a>(
         return Vec::new();
     }
     let lower = raw.to_lowercase();
-    let rules: [&dyn Fn(&FlowAsset) -> bool; 5] = [
+    let rules: [&dyn Fn(&FlowAsset) -> bool; 6] = [
         &|a| a.id == raw,
+        &|a| a.primary_media_id.as_deref() == Some(raw),
         &|a| a.name.eq_ignore_ascii_case(raw),
         &|a| a.name.to_lowercase().contains(&lower),
         &|a| a.id.to_lowercase().contains(&lower),
@@ -387,6 +399,16 @@ pub(crate) async fn resolve_one_asset(
                 match_str, context_label
             )
         })
+}
+
+/// Opens the active project again, so that the project store reads the newest assets.
+///
+/// The Flow Agent runs in a different page. The store of the main page does not see the
+/// assets that the Agent makes until the project opens again.
+pub(crate) async fn reload_open_project(engine: &ChromeEngine) -> Result<Value> {
+    let url = engine.current_url().await?;
+    let pid = project_id_from_url(&url).context("No Flow project is open")?;
+    open_project(engine, Some(&pid), None).await
 }
 
 /// Lists assets in the active Flow project matching optional query, kind, collection, and limit filters.

@@ -9,6 +9,7 @@ import { uploadMediaFields } from "./frontend_builds";
 import { agentAttachmentCompatibility } from "./frontend_compatibility";
 import { bindMediaUpload, uploadMediaFiles, waitForMedia } from "./project_upload";
 import type { MediaUploadExport, UploadProgress } from "./project_upload";
+import { resolveStylePacks, stylePackReference } from "./style_packs";
 import type { FlowMediaPayload, FlowTile } from "./types";
 
 /** Tile that can supply a reference in the active Flow project. */
@@ -71,6 +72,8 @@ interface AttachmentInput {
   message: string;
   /** IDs of project assets to attach. */
   assetIds: string[];
+  /** Names, handles, or IDs of account style packs to attach. */
+  stylePacks: string[];
   /** Local files that Chrome assigned to the temporary input. */
   files: File[];
 }
@@ -285,6 +288,17 @@ export async function buildAttachmentMessage(input: AttachmentInput) {
         };
       references.set(referenceKey(reference, fields.character), reference);
     }
+    const styleReferences: Record<string, unknown>[] = [];
+    if (input.stylePacks.length > 0) {
+      const resolved = await resolveStylePacks(input.stylePacks);
+      if (!resolved.ok) return resolved;
+      for (const pack of resolved.packs) {
+        const reference = stylePackReference(pack);
+        if (!reference)
+          return { ok: false as const, error: "style_pack_unsupported", style_pack: pack.name };
+        styleReferences.push(reference);
+      }
+    }
     if (upload) {
       await uploadMediaFiles(upload, input, progress, (tile, file) => {
         uploadedAssetIds.push(tile.id);
@@ -306,7 +320,7 @@ export async function buildAttachmentMessage(input: AttachmentInput) {
       ok: true as const,
       message: flow.message({
         [fields.text]: flow.text(input.message),
-        [fields.references]: [...references.values()],
+        [fields.references]: [...references.values(), ...styleReferences],
       }),
       uploaded_asset_ids: uploadedAssetIds,
     };

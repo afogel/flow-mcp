@@ -32,6 +32,9 @@ import { openEditAsset } from "./open_edit_asset";
 import { uploadUiAction } from "./open_upload_trigger";
 import { tileDomOp } from "./tile_dom";
 import { locatePoint } from "./locate";
+import { lookupMedia } from "./media_lookup";
+import { generationNotices } from "./generation_notice";
+import { listStylePacks } from "./style_packs";
 import { projectNav } from "./project_nav";
 import { projectUpload, stageMediaFiles } from "./project_upload";
 import { projectsOp } from "./projects_ops";
@@ -75,6 +78,9 @@ if (!window.__flowMcp) {
     closeMediaRead,
     runtimeIdleState,
     resolveVideoUrl,
+    lookupMedia,
+    generationNotices,
+    listStylePacks,
     setupGeneration,
     attachIngredients,
     uploadUiAction,

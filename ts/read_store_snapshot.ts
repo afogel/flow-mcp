@@ -181,6 +181,11 @@ function normalizeVoiceVal(v: unknown): string | null {
   return String(v);
 }
 
+/** Reads the spendable account credit balance, or null when the page does not show it. */
+export function readAccountCredits(): number | null {
+  return readMappedCredits() ?? readDomAccountCredits();
+}
+
 /** Reads project tiles, scenes, characters, and collections from bound runtime state. */
 export function readStoreSnapshot(): StoreSnapshotResult {
   if (!activeProjectStoreFormat()) {
@@ -225,7 +230,7 @@ export function readStoreSnapshot(): StoreSnapshotResult {
     .trim();
   const projectTitle = rawTitle || docTitle || null;
 
-  const credits = readMappedCredits() ?? readDomAccountCredits();
+  const credits = readAccountCredits();
 
   return { ok: true, projectId, projectTitle, credits, assets, collections };
 }

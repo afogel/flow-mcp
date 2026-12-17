@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.19.0](https://github.com/ByteLandTechnology/flow-mcp/compare/v2.18.0...v2.19.0) (2026-12-17)
+
+
+### Features
+
+* add Agent modes, Agent wait, media lookup, and style packs ([9b0e548](https://github.com/ByteLandTechnology/flow-mcp/commit/9b0e548f983ff46c716ecc4e5e1d4157cf19c11d))
+
+
+### Bug Fixes
+
+* **flow:** refuse a save_as path that names no file ([6c4cb7f](https://github.com/ByteLandTechnology/flow-mcp/commit/6c4cb7fd4a488b995ecace184cce9bd04583873d))
+* keep flow_download files in the downloads folder ([081d68f](https://github.com/ByteLandTechnology/flow-mcp/commit/081d68f27f1613bc3cfad99c261e40d8613a36f8))
+
 ## [2.18.0](https://github.com/ByteLandTechnology/flow-mcp/compare/v2.17.1...v2.18.0) (2026-12-17)
 
 

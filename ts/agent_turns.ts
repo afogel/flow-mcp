@@ -13,6 +13,7 @@ import type {
   StoredTurn,
   Transport,
 } from "./agent_protocol";
+import { richContentText } from "./agent_rich_text";
 
 /** Phase of a stored turn that has yet to finish. */
 export const STORED_TURN_IN_PROGRESS = 1;
@@ -254,6 +255,9 @@ function formatTurn(
       media.push({ media_id: mediaId, status: "success", error: undefined });
     }
   }
+  const richContent = blocks.flatMap((b) => (b.type === "a2ui" ? [b.round] : []));
+  // A reply in the Agent-first layout can have rich content and no plain text.
+  const replyText = reply.text.trim() ? reply.text : richContentText(richContent) || reply.text;
   const effectiveStatus = pending.length > 0
     ? "action_required"
     : timeoutError
@@ -272,11 +276,14 @@ function formatTurn(
       attachment_character_ids: user.Uy?.length
         ? user.Uy.map(({ Nc }) => Nc)
         : undefined,
+      attachment_style_pack_ids: user.stylePacks?.length
+        ? user.stylePacks.map(({ id }) => id)
+        : undefined,
     },
     assistant: {
-      text: reply.text,
+      text: replyText,
       media,
-      rich_content: blocks.flatMap((b) => (b.type === "a2ui" ? [b.round] : [])),
+      rich_content: richContent,
     },
     pending_actions: pending,
     error: timeoutError ?? rawError,

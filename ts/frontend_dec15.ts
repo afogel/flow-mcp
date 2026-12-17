@@ -6,6 +6,7 @@
 import type {
   AgentAttachmentFormat,
   AgentChatFormat,
+  AgentModeFormat,
   AgentSettingsFormat,
   AssetTrashFormat,
   CharacterBioFormat,
@@ -183,8 +184,11 @@ const AGENT: AgentChatFormat = {
     session: { Vh: "Mf", xe: "oe" },
     turn: { Yu: "Py", Tf: "Qe" },
     stream: { Oh: "hg", Bx: "ui" },
-    user: { Gh: "Bj", Uy: "_" },
+    // The chat view model of this build keeps character (entity) references in `gz`.
+    // Style pack references are in `ME`. Each reference keeps the style pack ID in `zm`.
+    user: { Gh: "Bj", Uy: "gz", stylePacks: "ME" },
     character: { Nc: "nc" },
+    stylePack: { id: "zm" },
     reply: { Oh: "hg", ci: "Pj", jna: "cJa" },
     permissionCard: { Vz: "CE", Ls: "Rs" },
     permissionSummary: { qsa: "nQa", joa: "GKa", loa: "IKa" },
@@ -266,6 +270,12 @@ const PROMPT_ITEMS: PromptItemsFormat = {
   store: "Ha", group: "Zb", slot: "te", state: "Sq", pool: "ka", pick: "Jva", viewDispatch: "de",
 };
 
+/** Agent mode store and Deep thinking quota names of build 20261215.16_p0. */
+const AGENT_MODE: AgentModeFormat = {
+  store: "vN", setSession: "kbc", setDefault: "uN", effective: "jbc",
+  quota: "tN", quotaView: "ha", exhausted: "hN", percent: "BWb", resetsAt: "Ffb",
+};
+
 /** Verified formats of build 20261215.16_p0. */
 export const DECEMBER_15_BUILD: FrontendBuildEntry = ["boq_labs-ai-sandbox-frontend_20261215.16_p0", {
   projectStore: STORE,
@@ -275,6 +285,8 @@ export const DECEMBER_15_BUILD: FrontendBuildEntry = ["boq_labs-ai-sandbox-front
   characterVoice: VOICE,
   characterCreate: CREATE,
   promptItems: PROMPT_ITEMS,
+  agentMode: AGENT_MODE,
+  stylePacks: { reference: "Shc", id: "zm", add: "Dh", remove: "Dw", item: "Ic" },
   projectTitle: { saveEmitter: "Ajb", stateSignal: "state" },
   operations: {
     collection_write: COLLECTION,

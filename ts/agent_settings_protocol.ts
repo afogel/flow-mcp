@@ -51,6 +51,8 @@ export interface AgentSettingsPatch {
   video_defaults?: GenerationDefaultsPatch | null;
   /** Change to one memory card. */
   memory?: MemoryPatch | null;
+  /** Default Agent mode for new sessions. Flow keeps it in the browser, not in the project. */
+  agent_mode?: "standard" | "deep_thinking" | null;
 }
 
 /** Native message with a mutable copy operation. */

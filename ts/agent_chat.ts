@@ -4,6 +4,7 @@
 // Flow Agent session queries, live turns, and user responses.
 
 import { buildAttachmentMessage } from "./agent_attachments";
+import { type AgentModeName, agentModeView, setAgentMode } from "./agent_mode";
 import { MEDIA_UPLOAD_TIMEOUT_MS, takeMediaFiles, waitForMedia } from "./project_upload";
 import type {
   AgentDecision,
@@ -308,6 +309,8 @@ async function readyToSend(bound: Binding, signal?: AbortSignal): Promise<boolea
 interface MessageAttachments {
   /** Image, video, and character IDs from the project. */
   assetIds: string[];
+  /** Names, handles, or IDs of account style packs. */
+  stylePacks: string[];
   /** Files to upload before the message is sent. */
   files: File[];
   /** Deadline shared by the session read and attachment preparation. */
@@ -322,6 +325,8 @@ interface MessageInput {
   attachments?: MessageAttachments;
   /** Response code for the legacy permission transport. */
   permission?: number;
+  /** Agent mode for this session. Absent keeps the mode that Flow stores for the session. */
+  mode?: AgentModeName;
 }
 
 /** Sends one message using Flow's own envelope and authentication flow. */
@@ -333,7 +338,7 @@ async function send(
 ) {
   const { flow, transport, projectId } = bound;
   const id = session.session_id;
-  const { text, attachments, permission } = input;
+  const { text, attachments, permission, mode } = input;
   const canSend = await readyToSend(bound, attachments?.signal);
   if (liveBinding(projectId) !== bound) return failure("agent_project_changed");
   const local = transport.ka.ha().get(id);
@@ -345,6 +350,10 @@ async function send(
     return failure("agent_turn_active_or_unavailable");
   if (!session.persisted && local?.Vh.length)
     return failure("agent_session_not_saved", { session_id: id });
+  // Flow reads the stored mode of the session when the transport sends the turn.
+  const modeResult = mode ? { agent_mode: setAgentMode(bound.injector, mode, id) } : {};
+  if (mode && !modeResult.agent_mode)
+    return failure("agent_mode_unsupported", { session_id: id });
   const prepared = attachments
     ? await buildAttachmentMessage({
         page: bound.page,
@@ -397,7 +406,7 @@ async function send(
     (item) => item.turn === number,
   );
   return result
-    ? { ok: true as const, ...session, turn: result, ...uploadResult }
+    ? { ok: true as const, ...session, turn: result, ...uploadResult, ...modeResult }
     : failure("agent_submission_not_observed", {
         session_id: id,
         turn: number,
@@ -488,13 +497,15 @@ async function sendUserMessage(
   files: File[],
 ) {
   const assetIds = request.asset_ids?.map((id) => id.trim()) ?? [];
+  const stylePacks = request.style_packs?.map((name) => name.trim()).filter(Boolean) ?? [];
   const signal =
-    assetIds.length || files.length
+    assetIds.length || stylePacks.length || files.length
       ? AbortSignal.timeout(MEDIA_UPLOAD_TIMEOUT_MS)
       : undefined;
   const input = {
     text: request.message ?? "",
-    attachments: signal ? { assetIds, files, signal } : undefined,
+    attachments: signal ? { assetIds, stylePacks, files, signal } : undefined,
+    mode: request.mode ?? undefined,
   };
   if (request.action === "create_session")
     return send(bound, draftSession(id), [], input);
@@ -530,11 +541,20 @@ export async function agentOp(request: AgentRequest) {
   if (request.action === "get_settings" || request.action === "update_settings") {
     if (request.action === "update_settings" && transport.ha.size > 0)
       return failure("agent_turn_active");
-    return agentSettingsOp({
+    // The Agent mode is a browser setting. The other settings belong to the project.
+    const { agent_mode: defaultMode, ...projectPatch } = request.settings ?? {};
+    if (defaultMode && !setAgentMode(bound.injector, defaultMode))
+      return failure("agent_mode_unsupported");
+    const hasProjectPatch = Object.values(projectPatch).some((value) => value != null);
+    const result = await agentSettingsOp({
       projectId,
       injector: bound.injector,
       isCurrent: () => liveBinding(projectId) === bound,
-    }, request.settings ?? undefined);
+    }, hasProjectPatch ? projectPatch : undefined);
+    const modes = agentModeView(bound.injector);
+    return result.ok && modes && "settings" in result
+      ? { ...result, settings: { ...result.settings, agent_mode: modes } }
+      : result;
   }
   const id = request.session_id;
   if (request.action === "list_sessions") {

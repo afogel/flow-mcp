@@ -20,6 +20,7 @@ import {
   findTextbox,
   settingsOpen,
 } from "./composer";
+import { agentComposerSelector, directCommandFor } from "./direct_command";
 import {
   characterLooksOf,
   cleanMediaId,
@@ -35,6 +36,7 @@ import { promptItemsFormat } from "./frontend_builds";
 import { itemNotReady, itemSlot, readPromptItems, readPromptMode } from "./prompt_items";
 import { writePromptBox } from "./prompt_writer";
 import { runtimeState } from "./state";
+import { applyStylePack } from "./style_packs";
 import type { FlowTile, GenerationConfig, NgLView } from "./types";
 
 /** Normalized target ingredient asset or character descriptor. */
@@ -175,7 +177,9 @@ export async function attachIngredients(cfg: GenerationConfig): Promise<unknown>
     }
   }
 
-  const initialTb = onEditPage ? await ensureEditComposer() : await ensureManualComposer();
+  const initialTb = onEditPage
+    ? await ensureEditComposer()
+    : await ensureManualComposer(directCommandFor(cfg.mode, cfg.video_type));
   if (!onEditPage && !initialTb) return { ok: false, error: "manual_prompt_not_ready" };
 
   if (ingredientTargets.length > 0 && !onEditPage) {
@@ -186,6 +190,9 @@ export async function attachIngredients(cfg: GenerationConfig): Promise<unknown>
         ),
       ).filter((el): el is HTMLElement => {
         if (!isVisibleEnabled(el)) return false;
+        // The direct command chip is not an ingredient. Its removal sends the prompt to the Agent.
+        if (el.closest("flow-direct-command-chip")) return false;
+        if (el.getAttribute("aria-label") === "Remove command") return false;
         if (el.closest("flow-image-ingredient-chip")) return true;
         const lbl = (el.getAttribute("aria-label") || elText(el)).trim();
         return /^remove\b|remove ingredient|remove reference|remove frame/i.test(
@@ -528,6 +535,14 @@ export async function attachIngredients(cfg: GenerationConfig): Promise<unknown>
     }
   }
 
+  // A style pack is a prompt item. A job without one removes the one that an earlier job left.
+  const stylePack = onEditPage
+    ? cfg.style_pack
+      ? { ok: false as const, error: "style_pack_unsupported", detail: "Style packs work in the project prompt box only" }
+      : { ok: true as const }
+    : await applyStylePack(findProjectPageInstance(), cfg.style_pack);
+  if (!stylePack.ok) return stylePack;
+
   const tb = findTextbox(onEditPage);
   if (!tb) return { ok: false, error: "prompt_textbox_not_found" };
   const composerSeeds = onEditPage
@@ -546,10 +561,7 @@ export async function attachIngredients(cfg: GenerationConfig): Promise<unknown>
       ];
   const writeInfo = await writePromptBox(tb, cfg.prompt, {
     seeds: composerSeeds,
-    excludeSelector:
-      !onEditPage
-        ? "flow-agent-panel, .agent-panel-wrapper, flow-creative-agent-prompt-box"
-        : null,
+    excludeSelector: !onEditPage ? agentComposerSelector() : null,
     onCloseSettings: closeSettingsAndMenus,
   });
   if (tb instanceof HTMLTextAreaElement && !writeInfo.ok) {
@@ -571,5 +583,6 @@ export async function attachIngredients(cfg: GenerationConfig): Promise<unknown>
     prompt_len: tbLen.length,
     settings_open: Boolean(!onEditPage && settingsOpen()),
     qa_mode: (!onEditPage && readPromptMode(findProjectPageInstance())) || null,
+    style_pack: "style_pack" in stylePack ? stylePack.style_pack : undefined,
   };
 }

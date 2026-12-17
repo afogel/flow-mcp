@@ -4,6 +4,12 @@
 // Composer host, prompt textbox, and settings overlay helpers.
 
 import { isLiveLView, readAngularTooltip, readOwn, resolveLView, withLViewMapCapture } from "./angular";
+import {
+  agentComposerSelector,
+  agentFirstLayout,
+  type DirectCommand,
+  ensureDirectCommand,
+} from "./direct_command";
 import { delay, elText, isDisabledProp, isVisibleEnabled } from "./dom";
 import { frontendBuild, readBuildLabel } from "./frontend_builds";
 import { runtimeState } from "./state";
@@ -15,9 +21,6 @@ import type {
 /** Selector matching editable prompt textboxes in Flow composer UI. */
 const TEXTBOX_SELECTOR =
   '.ProseMirror[contenteditable="true"], [role="textbox"][contenteditable="true"], [contenteditable="true"], textarea';
-
-/** Containers that belong to the Agent composer. */
-const AGENT_COMPOSER = "flow-agent-panel, .agent-panel-wrapper, flow-creative-agent-prompt-box";
 
 /** Detected quota or high-demand warning button inside a Flow composer. */
 export interface ComposerWarning {
@@ -32,7 +35,7 @@ function composerTextbox(root: ParentNode | null, edit: boolean): HTMLElement | 
   return Array.from(root?.querySelectorAll(TEXTBOX_SELECTOR) ?? []).find(
     (el): el is HTMLElement =>
       el instanceof HTMLElement && el.getClientRects().length > 0 &&
-      !isDisabledProp(el) && (edit || !el.closest(AGENT_COMPOSER)),
+      !isDisabledProp(el) && (edit || !el.closest(agentComposerSelector())),
   ) ?? null;
 }
 
@@ -65,8 +68,19 @@ export async function ensureEditComposer(): Promise<HTMLElement | null> {
   return null;
 }
 
-/** Closes the active Agent panel and waits for the manual prompt to become editable. */
-export async function ensureManualComposer(): Promise<HTMLElement | null> {
+/**
+ * Closes the active Agent panel and waits for the manual prompt to become editable.
+ *
+ * In the Agent-first layout the function selects the direct command `command` instead, because
+ * that layout has no manual prompt box. Without `command`, it gives the editor only while a
+ * direct command is active.
+ */
+export async function ensureManualComposer(command?: DirectCommand): Promise<HTMLElement | null> {
+  if (agentFirstLayout()) {
+    return command
+      ? ensureDirectCommand(command)
+      : composerTextbox(document.querySelector("flow-prompt-box"), false);
+  }
   const clicked = new WeakSet<HTMLElement>();
   for (let attempt = 0; attempt < 40; attempt++) {
     const prompt = document.querySelector("flow-prompt-box");
@@ -139,7 +153,7 @@ export function findProjectPageInstance(): ProjectPageInstance | null {
 function isWarningElementVisible(el: Element, excludeAgent: boolean): boolean {
   if (!(el instanceof HTMLElement) || !el.isConnected) return false;
   if (el.closest('[hidden], [aria-hidden="true"]')) return false;
-  if (excludeAgent && el.closest(AGENT_COMPOSER)) return false;
+  if (excludeAgent && el.closest(agentComposerSelector())) return false;
   const style = window.getComputedStyle(el);
   if (style.display === "none" || style.visibility === "hidden") return false;
   if (el.getClientRects().length > 0) return true;
