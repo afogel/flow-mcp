@@ -60,6 +60,142 @@ function jspbField(msg: unknown, fieldNumber: number): unknown {
   return denseIdx <= lastIdx ? msg[denseIdx] : undefined;
 }
 
+/** Page values that authorize one batchexecute request. */
+export interface RpcContext {
+  /** XSRF token from `WIZ_global_data.SNlM0e`. */
+  at: string;
+  /** Session ID from `WIZ_global_data.FdrFJe`. */
+  sid: string;
+  /** Front-end build label. */
+  bl: string;
+  /** Optional abort signal for the request budget. */
+  signal?: AbortSignal;
+}
+
+/** Response messages of one batchexecute request, or the reason that no message came back. */
+export interface RpcResponse {
+  /** Decoded response messages. A null message has no payload. */
+  messages: unknown[];
+  /** RPC status code of each message without a payload, or null when the entry has none. */
+  statuses: (number | null)[];
+  /** Error text, or null when the response had an entry for the RPC. */
+  error: string | null;
+}
+
+/** Sends one batchexecute request for `rpcId` and decodes its response messages. */
+export async function postRpc(
+  rpcId: string,
+  innerArgsArray: unknown[],
+  context: RpcContext,
+): Promise<RpcResponse> {
+  try {
+    const reqPayload = JSON.stringify([
+      [[rpcId, JSON.stringify(innerArgsArray), null, "generic"]],
+    ]);
+    const params = new URLSearchParams({
+      rpcids: rpcId,
+      "source-path": location.pathname || "/",
+      bl: context.bl,
+      "f.sid": context.sid,
+      hl: "en",
+      rt: "c",
+    });
+    const body = `f.req=${encodeURIComponent(reqPayload)}&at=${encodeURIComponent(context.at)}`;
+    const resp = await fetch(
+      `/_/AiSandboxAngularFrontend/data/batchexecute?${params.toString()}`,
+      {
+        method: "POST",
+        credentials: "include",
+        signal: context.signal,
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+        },
+        body,
+      },
+    );
+    if (!resp.ok) {
+      return { messages: [], statuses: [], error: `http_${resp.status}` };
+    }
+    const text = await resp.text();
+    const messages: unknown[] = [];
+    const statuses: (number | null)[] = [];
+    let matchedRpc = false;
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.startsWith("[")) continue;
+      let entries: unknown;
+      try {
+        entries = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        if (!Array.isArray(entry) || entry[0] !== "wrb.fr" || entry[1] !== rpcId) {
+          continue;
+        }
+        matchedRpc = true;
+        if (typeof entry[2] !== "string") {
+          messages.push(null);
+          const code: unknown = Array.isArray(entry[5]) ? entry[5][0] : null;
+          statuses.push(typeof code === "number" ? code : null);
+          continue;
+        }
+        try {
+          messages.push(JSON.parse(entry[2]));
+        } catch {
+          continue;
+        }
+      }
+    }
+    return { messages, statuses, error: matchedRpc ? null : `no_${rpcId}_in_response` };
+  } catch (err) {
+    return {
+      messages: [],
+      statuses: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/** RPC status code with which Flow answers a media ID that it does not have. */
+const RPC_NOT_FOUND = 5;
+
+/** Raw `as29s` media record, or the reason that the lookup failed. */
+export type MediaRecordResult =
+  | { ok: true; record: unknown }
+  | { ok: false; error: string };
+
+/**
+ * Reads the raw `as29s` record of `mediaId`.
+ *
+ * The record is null when Flow answers NOT_FOUND. Flow gives the same answer for a refused
+ * generation, a wrong ID, and an asset ID, so a null record does not prove a refusal.
+ */
+export async function readMediaRecord(
+  mediaId: string,
+  timeoutMs?: number | null,
+): Promise<MediaRecordResult> {
+  const wiz = window.WIZ_global_data || {};
+  const at = typeof wiz.SNlM0e === "string" ? wiz.SNlM0e : "";
+  const sid = typeof wiz.FdrFJe === "string" ? wiz.FdrFJe : "";
+  if (!mediaId || !at) {
+    return { ok: false, error: "missing_wiz_or_media_id" };
+  }
+  const signal = timeoutMs == null ? undefined : AbortSignal.timeout(timeoutMs);
+  const { messages, statuses, error } = await postRpc("as29s", [mediaId, null, [1]], {
+    at,
+    sid,
+    bl: readBuildLabel() ?? "",
+    signal,
+  });
+  if (error) return { ok: false, error };
+  const record = messages.find((message) => message != null);
+  if (record != null) return { ok: true, record };
+  const failure = statuses.find((code) => code != null && code !== RPC_NOT_FOUND);
+  if (failure != null) return { ok: false, error: `rpc_status_${failure}` };
+  return { ok: true, record: null };
+}
+
 /** Resolves media stream and download URLs within the optional request budget. */
 export async function resolveVideoUrl(
   primaryMediaId: string,
@@ -370,70 +506,11 @@ export async function resolveVideoUrl(
     innerArgsArray: unknown[],
     state: MediaExtractState,
   ): Promise<string | null> {
-    try {
-      const reqPayload = JSON.stringify([
-        [["as29s", JSON.stringify(innerArgsArray), null, "generic"]],
-      ]);
-      const params = new URLSearchParams({
-        rpcids: "as29s",
-        "source-path": location.pathname || "/",
-        bl,
-        "f.sid": sid,
-        hl: "en",
-        rt: "c",
-      });
-      const body = `f.req=${encodeURIComponent(reqPayload)}&at=${encodeURIComponent(at)}`;
-      const resp = await fetch(
-        `/_/AiSandboxAngularFrontend/data/batchexecute?${params.toString()}`,
-        {
-          method: "POST",
-          credentials: "include",
-          signal,
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-          },
-          body,
-        },
-      );
-      if (!resp.ok) {
-        return `http_${resp.status}`;
-      }
-
-      const text = await resp.text();
-      const lines = text.split(/\r?\n/);
-      let matchedRpc = false;
-      for (const line of lines) {
-        if (!line.startsWith("[")) continue;
-        let entries: unknown;
-        try {
-          entries = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (!Array.isArray(entries)) continue;
-        for (const entry of entries) {
-          if (
-            !Array.isArray(entry) ||
-            entry[0] !== "wrb.fr" ||
-            entry[1] !== "as29s" ||
-            typeof entry[2] !== "string"
-          ) {
-            continue;
-          }
-          matchedRpc = true;
-          let proto: unknown;
-          try {
-            proto = JSON.parse(entry[2]);
-          } catch {
-            continue;
-          }
-          extractFromProto(proto, state);
-        }
-      }
-      return matchedRpc ? null : "no_video_url_in_proto";
-    } catch (err) {
-      return err instanceof Error ? err.message : String(err);
+    const { messages, error } = await postRpc("as29s", innerArgsArray, { at, sid, bl, signal });
+    for (const proto of messages) {
+      extractFromProto(proto, state);
     }
+    return error;
   }
 
   const state: MediaExtractState = {

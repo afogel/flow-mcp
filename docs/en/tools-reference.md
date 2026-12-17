@@ -118,7 +118,9 @@ A tool that waits for a slow operation returns `pending: true` and a `task_id` a
 | `probe` | `boolean` | No | Set `true` to check the active Chrome page without navigation. Default `false`. |
 | `local` | `boolean` | No | Set `true` to read lifecycle state without starting or probing Chrome. Default `false`. |
 
-Returns `{ flow: FlowStatus, queue: [...], downloads_count, home, db_path, downloads_dir, cookies_saved, profile_dir, ... }`. Does not open or create projects.
+Returns `{ flow: FlowStatus, jobs: [...], jobs_omitted, downloads_count, home, db_path, downloads_dir, cookies_saved, profile_dir, ... }`. Does not open or create projects.
+
+`jobs` is short: it gives the active jobs and the 10 newest finished jobs, newest first. Each job gives `id`, `status`, `prompt` and `error` (each cut to 160 characters), `name`, `mode`, `progress` (active jobs only), and `files`. `jobs_omitted` is the number of older finished jobs that the list does not show. Use `flow_wait` with a job ID for the full job.
 
 On any Google Flow page, `flow.frontend` holds `build` (the Flow front-end build label, or `null`), `ok`, `checks`, and `operations`. Each check has `name`, `ok`, and `detail`, and the checks do not change the page or project. The `operations` field reports `agent_chat`, `agent_attachments`, `agent_settings`, `project_upload`, `collection_write`, `character_bio`, and `asset_trash_store`, each with `ok` and `failed_checks`. Outside `/project/<id>`, `flow.frontend` checks whether the active Flow build is verified for all seven operations. Inside `/project/<id>`, it also checks the runtime project store, media tile URLs, the attached prompt items, and Agent and upload exports and page services. Top-level `ok` is `true` only when the build is verified, all checks pass, and all seven operations report `ok: true`.
 
@@ -244,6 +246,7 @@ Before the submit, `flow-mcp` reads the settings panel. If the panel does not sh
 | `frames` | `string[]` | No | Local reference or keyframe image paths to upload before submission. |
 | `asset_ids` | `string[]` | No | Existing project image asset IDs to attach as ingredients or frames. |
 | `characters` | `string[]` | No | Character IDs or names to attach to the prompt controls. |
+| `style_pack` | `string` | No | Name, handle, or ID of one account style pack (a preset look such as `"Golden hour"`). Only with `mode: "image"`: Flow accepts one style pack for each image prompt and none for video. The name must match exactly; case, spaces, and punctuation do not count. A job without `style_pack` removes a style pack that an earlier job left in the prompt box. `flow_retry` keeps it. |
 | `video_type` | `string` | No | Video generation mode: `"frames"` or `"ingredients"`. |
 | `duration` | `string` | No | Video duration setting (for example `"5s"` or `"8s"`). |
 | `resolution` | `string` | No | Video resolution setting (for example `"720p"`, `"1080p"`, or `"4K"`). |
@@ -252,11 +255,13 @@ Before the submit, `flow-mcp` reads the settings panel. If the panel does not sh
 | `character_role` | `string` | No | Key in SQLite `character_looks` that appends `", character {role}: {look}"` to `prompt`. |
 | `character_look` | `string` | No | Saves look text under `character_role` in SQLite and appends it to `prompt`. |
 
+If Flow shows a refusal or failure notice after the submission (for example, "This generation might violate our policies"), the job fails at once with `generation_refused` and the text of the notice. Flow charges no credits for a refused generation. Do not submit the same request again.
+
 ### `flow_agent`
 
 Manage Flow Agent settings and chat in a Google Flow project. Each call requires `project_id`. Use `session_id` for an existing session. Flow saves a new session when it accepts the first message.
 
-Use `asset_ids` with `create_session` or `send_message` to attach existing project images, videos, or characters. Supply asset IDs, primary media IDs, ready media IDs from edit history, or ready upsampled video IDs for images and videos. Supply the character ID from `flow_characters` for a character. You can mix all three types in one message. Use `files` with local image or video paths to upload and attach files in the same call. Trim local videos to 30 seconds or less. Video uploads wait until transcoding finishes. The tool can return `uploaded_asset_ids` after it saves files in the project. Turn results show the references in `user.attachment_media_ids` and `user.attachment_character_ids`.
+Use `asset_ids` with `create_session` or `send_message` to attach existing project images, videos, or characters. Supply asset IDs, primary media IDs, ready media IDs from edit history, or ready upsampled video IDs for images and videos. Supply the character ID from `flow_characters` for a character. You can mix all three types in one message. Use `files` with local image or video paths to upload and attach files in the same call. Trim local videos to 30 seconds or less. Video uploads wait until transcoding finishes. The tool can return `uploaded_asset_ids` after it saves files in the project. Turn results show the references in `user.attachment_media_ids` and `user.attachment_character_ids`. Use `style_packs` with names, handles, or IDs of account style packs to attach preset looks; turn results show them in `user.attachment_style_pack_ids`.
 
 If an upload times out, the error shows the IDs of files that Flow has confirmed. Check the project for `file_in_progress` before you upload that file again. Flow does not send the message when attachment preparation times out.
 
@@ -271,9 +276,34 @@ If an upload times out, the error shows the IDs of files that Flow has confirmed
 | `send_message` | `session_id`, `message` | New turn |
 | `list_messages` | `session_id` | Recent turns in order. Use `limit` (1 to 100, default 20) and `before_turn` to get earlier turns. The result gives `next_before_turn` for the next page. |
 | `get_turn` | `session_id`, `turn` | Latest state and response of the specified turn |
+| `wait` | `session_id` | Waits for the turn (or the latest turn when `turn` is absent), then returns it with `wait` and `credits` |
 | `respond` | `session_id`, `turn`, `action_id`, `decision` or `answers` | Updated turn or new plan execution turn |
 | `stop` | `session_id`, `turn` | Stopped turn |
 | `resume` | `session_id`, `turn` | Reconnects to a saved turn that is still in progress |
+
+Other parameters:
+
+| Parameter | Type | Use with | Description |
+| :--- | :--- | :--- | :--- |
+| `mode` | `string` | `create_session`, `send_message` | `standard` (Gemini Hydrogen) or `deep_thinking` (Gemini Neon). Deep thinking has a quota. Omit it to keep the mode of the session. |
+| `style_packs` | `string[]` | `create_session`, `send_message` | Names, handles, or IDs of account style packs, such as `["Golden hour"]`. The Agent uses them for images. |
+| `wait` | `boolean` | `create_session`, `send_message`, `respond` | Wait for the turn as the `wait` action does before the result returns. |
+| `timeout_secs` | `integer` | `wait`, `wait: true` | Time limit in seconds, 1 to 300. Default `45`. |
+| `verbose` | `boolean` | Turn results | Include the raw rich content (A2UI) of each turn. Default `false`. |
+
+The `wait` action returns when the turn needs a response, or when the turn and all of its media are finished, or when the time limit ends. The result has `wait.state` (`needs_response`, `working`, or `finished`), `wait.timed_out`, and `wait.waited_secs`. It also has `credits` when the main Flow page has a project open (the Agent page does not load Flow's credit service). When `wait.timed_out` is `true`, call `wait` again. A wait does not block `stop` or `respond`.
+
+Turn results are short. `assistant.text` has the reply text, and a reply that Flow repeats is shown one time. `assistant.rich_content` is present only with `verbose: true`. Each item in `assistant.media` has `media_id`, `kind`, `label` (usually the prompt), and `status`:
+
+| `status` | Meaning |
+| :--- | :--- |
+| `done` | Flow made the media and it is ready to download. |
+| `pending` | Flow still makes the media, or the turn is still in progress. |
+| `not_found` | One lookup after the turn ended found no media with this ID. Flow gives this answer for a refused generation. The `wait` action checks again. |
+| `not_created` | Two lookups after the turn ended found no media with this ID. Flow did not make it, usually because of a content-policy refusal, and charged no credits. |
+| `failed` | Flow reported an error for the media. |
+
+After a lookup, `stored_status` keeps the status that Flow stored when the turn ended. Flow does not change that value after the turn ends, so a finished video can show `scheduled` there. Media items also give `asset_id` when Flow gives it, and `note` for `not_found` and `not_created`.
 
 Use `get_settings` and `update_settings` without a `session_id`. These settings apply to all Agent sessions in the project. Send only the fields to change in `settings`.
 
@@ -376,10 +406,11 @@ List project assets or upload local images and videos to the active project.
 | `action` | `string` | No | `list` (default) or `upload`. |
 | `files` | `string[]` | For `upload` | Local image or video paths on the server. |
 | `query` | `string` | No | Case-insensitive substring matching asset ID, name, or prompt. |
-| `kind` | `string` | No | Filter by `"image"`, `"video"`, `"audio"`, `"scene"`, `"character"`, or `"all"` (default). |
+| `kind` | `string` | No | Filter by `"image"`, `"video"`, `"audio"`, `"scene"`, `"character"`, or `"all"` (default). `"style_pack"` lists the style packs of the account instead; see below. |
 | `collection` | `string` | No | Filter by collection ID, name substring, `"all"`, `"none"`, or `"uncollected"`. |
 | `limit` | `integer` | No | Maximum items to return (`>= 1`). |
 | `resolve_urls` | `boolean` | No | Get missing media URLs. For image or audio requests, the tool resolves assets with an unknown media type before it applies the result limit. Default is `true`. The lookup has a 10-second limit. |
+| `refresh` | `boolean` | No | Open the project again before the list, so that assets that the Flow Agent made appear. The Agent works in a different page, and the main page does not read its new assets until the project opens again. Fails while a media job or Agent turn is active. Default `false`. |
 
 Open the target project workspace before you upload. Upload works from the project root or a `/collection/<id>` view, and it returns to the project root from scene, character, edit, chat, or tool views. Use the filters with `list`. Flow checks file types and sizes. Trim videos to 30 seconds or less. Video uploads wait until transcoding finishes. Chrome can activate the project tab to read video metadata.
 
@@ -391,6 +422,8 @@ Open the target project workspace before you upload. Upload works from the proje
 ```
 
 The result gives `project_id`, `count`, and `assets`. Each asset gives its `id`, `name`, `kind`, and `primary_media_id` when available.
+
+With `"kind": "style_pack"`, the tool lists the style packs of the account: the preset looks that the Flow add menu shows under "Style" (for example "Golden hour", "Low angle", "VHS"). No project needs to be open. `query` filters by name, handle, or group (`Film`, `Lighting`, `Effect`, `Camera angle`, `Visualize`), and `limit` applies. Each entry gives `id`, `name`, `handle`, and `category`. Pass a name to `flow_generate` `style_pack` or `flow_agent` `style_packs`.
 
 If the batch stops, the error gives the assets that Flow confirms before the failure. It also gives `file` if the tool can identify the file in progress. If you get `outcome_unknown`, check the project before you retry.
 
@@ -429,7 +462,12 @@ Download a matching project media asset (image, video, audio, or character look)
 
 | Parameter | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| `match` | `string` | Yes | Exact asset ID, exact name, or case-insensitive substring matching a project asset. |
+| `match` | `string` | Yes | Asset ID, media ID (for example, `media_id` from a Flow Agent turn), exact name, or case-insensitive name substring. |
+| `save_as` | `string` | No | File path for the download, relative to `<home>/downloads`, such as `ep01/shot03.mp4`. The tool refuses an absolute path and `..`. A name without an extension gets the extension of the media. The tool makes missing folders with private permissions. It does not replace a file of a different asset: it adds a short ID to the name. |
+
+When the main page shows no project (for example, after a restart, when only the Flow Agent opened the project), `match` must be a media ID: the tool opens Flow and downloads the media directly. When no asset matches, the tool opens the project again (if no job is active) and tries again. If still no asset matches, it looks up `match` as a media ID in Flow and downloads the media directly. For media that Flow still makes, the error tells you to wait. For a media ID that Flow does not have, the error tells you that Flow probably refused it.
+
+Without `save_as`, the file keeps its natural name: from `Content-Disposition`, the URL path, or `<asset_id>.<ext>`. `flow_downloads` deletes and prunes only files in `<home>/downloads`. MCP resource reads also work only for files in that folder.
 
 ### `flow_downloads`
 

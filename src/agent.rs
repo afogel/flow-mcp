@@ -14,7 +14,8 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::{Duration, sleep};
 
-use crate::agent_settings::{AgentSettingsPatch, has_text};
+use crate::agent_settings::{AgentMode, AgentSettingsPatch, has_text};
+use crate::agent_view::{self, WaitRequest};
 use crate::engine::{BackgroundPage, ChromeEngine, checked_runtime_result};
 use crate::project::project_workspace_url;
 use crate::queue::JobQueue;
@@ -34,6 +35,16 @@ const TURN_POLL_INTERVAL: Duration = Duration::from_millis(300);
 
 /// Number of consecutive failed turn checks before the queue releases the lock.
 const TURN_POLL_ERROR_LIMIT: u32 = 3;
+
+/// Reason of the parking block that an Agent write with an unknown result raises.
+const AGENT_BLOCK_REASON: &str =
+    "Agent operation ended without a confirmed result; reconcile before parking";
+
+/// Default time limit of a turn wait. It is near the wait of one `flow_wait` call.
+const DEFAULT_WAIT_SECS: u64 = 45;
+
+/// Longest time limit of a turn wait.
+const MAX_WAIT_SECS: u64 = 300;
 
 /// Time for the page to upload attachments and submit the message.
 const ATTACHMENT_CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -60,6 +71,8 @@ enum AgentAction {
     SendMessage,
     /// Reads the specified turn.
     GetTurn,
+    /// Waits until the turn needs a response, or the turn and all of its media finish.
+    Wait,
     /// Reconnects to a pending turn after a page disconnect.
     Resume,
     /// Answers a question, sets a permission, or selects a plan.
@@ -109,8 +122,14 @@ pub(crate) struct AgentParams {
     settings: Option<AgentSettingsPatch>,
     /// Text to send on creation or on a new turn.
     message: Option<String>,
+    /// Agent mode for the session of `create_session` or `send_message`: `standard` or
+    /// `deep_thinking`. Omit it to keep the mode that Flow stores for the session.
+    mode: Option<AgentMode>,
     /// Existing image, video, or character IDs in the specified project.
     asset_ids: Option<Vec<String>>,
+    /// Names, handles, or IDs of account style packs to attach, such as "Golden hour".
+    /// List them with `flow_assets` `kind: "style_pack"`. Flow uses them for images.
+    style_packs: Option<Vec<String>>,
     /// Local image or video file paths to upload to the specified project.
     files: Option<Vec<String>>,
     /// New session title for rename.
@@ -128,6 +147,15 @@ pub(crate) struct AgentParams {
     limit: Option<u32>,
     /// Exclusive upper limit on turn numbers in the list.
     before_turn: Option<u32>,
+    /// With `create_session`, `send_message`, or `respond`: wait for the turn as `wait` does
+    /// before the result returns.
+    wait: Option<bool>,
+    /// Time limit in seconds for `wait` or `wait: true`. Default is 45. Maximum is 300.
+    /// When the time ends first, the result has `wait.timed_out: true`: call `wait` again.
+    #[schemars(range(min = 1, max = 300))]
+    timeout_secs: Option<u64>,
+    /// Include the raw rich content (A2UI) of each turn. Default is false.
+    verbose: Option<bool>,
 }
 
 impl AgentParams {
@@ -171,9 +199,19 @@ impl AgentParams {
                     .is_none_or(|ids| ids.iter().all(|id| has_text(id))),
                 "Each asset ID must contain text"
             );
+            ensure!(
+                self.style_packs
+                    .as_ref()
+                    .is_none_or(|names| names.iter().all(|name| has_text(name))),
+                "Each style pack name must contain text"
+            );
         } else {
             ensure!(
-                self.asset_ids.is_none() && self.files.is_none(),
+                self.mode.is_none(),
+                "Use mode with create_session or send_message"
+            );
+            ensure!(
+                self.asset_ids.is_none() && self.files.is_none() && self.style_packs.is_none(),
                 "Use attachments with create_session or send_message"
             );
         }
@@ -210,6 +248,31 @@ impl AgentParams {
             self.before_turn.is_none_or(|turn| turn > 0),
             "before_turn must be positive"
         );
+        if self.action == AgentAction::Wait {
+            ensure!(
+                self.turn.is_none_or(|turn| turn > 0),
+                "turn must be positive"
+            );
+        }
+        ensure!(
+            self.wait.is_none()
+                || matches!(
+                    self.action,
+                    AgentAction::CreateSession | AgentAction::SendMessage | AgentAction::Respond
+                ),
+            "Use wait with create_session, send_message, or respond"
+        );
+        ensure!(
+            self.timeout_secs.is_none()
+                || self.action == AgentAction::Wait
+                || self.wait == Some(true),
+            "Use timeout_secs with the wait action or with wait: true"
+        );
+        ensure!(
+            self.timeout_secs
+                .is_none_or(|secs| (1..=MAX_WAIT_SECS).contains(&secs)),
+            "timeout_secs must be between 1 and 300"
+        );
         Ok(())
     }
 
@@ -234,7 +297,21 @@ impl AgentParams {
                 | AgentAction::ListSessions
                 | AgentAction::ListMessages
                 | AgentAction::GetTurn
+                | AgentAction::Wait
         )
+    }
+}
+
+/// Adds the credit balance of the main Flow page to a wait result.
+///
+/// The Agent page does not load the credit service of Flow, so the main page reads it.
+/// Only a main page with an open project has the balance; otherwise the result has no `credits`.
+async fn add_credits(engine: &ChromeEngine, value: &mut Value) {
+    let empty: Vec<Value> = Vec::new();
+    if let Ok(result) = engine.call_flow_async("lookupMedia", json!([empty])).await
+        && let Some(credits) = result["credits"].as_i64()
+    {
+        value["credits"] = json!(credits);
     }
 }
 
@@ -296,6 +373,28 @@ impl AgentChat {
         let reference_url = engine.current_url().await.unwrap_or_default();
         let agent = state.as_mut().context("Agent page unavailable")?;
         agent.open(&reference_url, &request.project_id).await?;
+        let verbose = request.verbose == Some(true);
+        let timeout = Duration::from_secs(request.timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
+        if request.action == AgentAction::Wait {
+            // Release the Agent state, so that `stop` and `respond` can run during the wait.
+            let page = Arc::clone(&agent.page);
+            drop(state);
+            let session_id = request.session_id.as_deref().unwrap_or_default();
+            let mut value = agent_view::wait_for_turn(WaitRequest {
+                page: &page,
+                project_id: &request.project_id,
+                session_id,
+                turn: request.turn,
+                timeout,
+                verbose,
+            })
+            .await?;
+            // A confirmed read of the turn reconciles an earlier unknown Agent result.
+            engine.clear_idle_block_matching(AGENT_BLOCK_REASON);
+            add_credits(engine, &mut value).await;
+            value["project_id"] = Value::String(request.project_id);
+            return Ok(value);
+        }
         let mut args = serde_json::to_value(&request)?;
         if let Some(fields) = args.as_object_mut() {
             fields.remove("files");
@@ -336,6 +435,10 @@ impl AgentChat {
                 .asset_ids
                 .as_ref()
                 .is_some_and(|ids| !ids.is_empty())
+            || request
+                .style_packs
+                .as_ref()
+                .is_some_and(|names| !names.is_empty())
         {
             agent
                 .page
@@ -351,21 +454,46 @@ impl AgentChat {
                 guard,
             ));
         }
+        // Release the Agent state, so that `stop` and `respond` can run during a wait.
+        let page = Arc::clone(&agent.page);
+        drop(state);
         match result {
             Ok(value) => {
                 if request.writes() && value["error"].as_str() == Some("outcome_unknown") {
-                    engine.block_idle(
-                        "Agent operation ended without a confirmed result; reconcile before parking",
-                    );
+                    engine.block_idle(AGENT_BLOCK_REASON);
                 }
                 let mut value = checked_runtime_result(value)?;
+                let turn = value["turn"]["turn"]
+                    .as_u64()
+                    .and_then(|turn| u32::try_from(turn).ok());
+                if request.wait == Some(true)
+                    && let (Some(turn), Some(session)) = (turn, session_id.as_str())
+                {
+                    value = agent_view::wait_for_turn(WaitRequest {
+                        page: &page,
+                        project_id: &request.project_id,
+                        session_id: session,
+                        turn: Some(turn),
+                        timeout,
+                        verbose,
+                    })
+                    .await?;
+                    add_credits(engine, &mut value).await;
+                } else {
+                    if matches!(
+                        request.action,
+                        AgentAction::GetTurn | AgentAction::ListMessages
+                    ) {
+                        engine.clear_idle_block_matching(AGENT_BLOCK_REASON);
+                    }
+                    let reconcile = request.action != AgentAction::ListMessages;
+                    agent_view::present(&page, &mut value, verbose, reconcile).await;
+                }
                 value["project_id"] = Value::String(request.project_id);
                 Ok(value)
             }
             Err(error) if request.writes() => {
-                engine.block_idle(
-                    "Agent operation ended without a confirmed result; reconcile before parking",
-                );
+                engine.block_idle(AGENT_BLOCK_REASON);
                 anyhow::bail!(
                     "outcome_unknown (project {}, session {session_id}): {error:#}",
                     request.project_id

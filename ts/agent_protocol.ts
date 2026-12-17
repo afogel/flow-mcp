@@ -33,12 +33,16 @@ export interface AgentRequest {
   project_id: string;
   /** Project settings to change. */
   settings?: AgentSettingsPatch | null;
+  /** Agent mode for the new turn: `standard` or `deep_thinking`. */
+  mode?: "standard" | "deep_thinking" | null;
   /** ID of the existing or new session. */
   session_id?: string;
   /** User message for a new turn. */
   message?: string;
   /** Project image, video, and character IDs to attach. */
   asset_ids?: string[] | null;
+  /** Names, handles, or IDs of account style packs to attach. */
+  style_packs?: string[] | null;
   /** Number of local files assigned by Chrome. */
   file_count?: number;
   /** New session title. */
@@ -209,6 +213,8 @@ interface UserMessage {
   Gh?: { mediaId: string }[];
   /** Character references that Flow stored with the message. */
   Uy?: { Nc: string }[];
+  /** Style pack references that Flow stored with the message. */
+  stylePacks?: { id: string }[];
 }
 
 /** Decoded Agent reply from the Flow front end. */

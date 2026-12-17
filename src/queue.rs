@@ -23,6 +23,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::config::pause_bounds_ms;
+use serde_json::{Value, json};
 
 /// Maximum number of jobs kept in queue history before pruning terminal entries.
 const MAX_JOB_HISTORY: usize = 200;
@@ -46,6 +47,22 @@ pub(crate) struct WaitParams {
 pub(crate) struct JobIdParams {
     /// Eight-character job ID from the queue.
     pub(crate) id: String,
+}
+
+/// Most finished jobs that `flow_status` shows.
+const STATUS_FINISHED_LIMIT: usize = 10;
+
+/// Most characters of a prompt or error in a job summary.
+const SUMMARY_TEXT_LIMIT: usize = 160;
+
+/// Returns `text` cut to `SUMMARY_TEXT_LIMIT` characters.
+fn clip(text: &str) -> String {
+    if text.chars().count() <= SUMMARY_TEXT_LIMIT {
+        return text.to_string();
+    }
+    let mut short: String = text.chars().take(SUMMARY_TEXT_LIMIT).collect();
+    short.push('…');
+    short
 }
 
 /// Lifecycle state of a queued job.
@@ -146,6 +163,9 @@ pub(crate) struct SceneParams {
     /// Character names or IDs to attach to video or image generation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) characters: Option<Vec<String>>,
+    /// Account style pack name, handle, or ID for image generation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) style_pack: Option<String>,
     /// Video generation mode (`"frames"` or `"ingredients"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) video_type: Option<String>,
@@ -275,6 +295,38 @@ pub(crate) struct JobView {
     /// Original job ID for a retried job.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) retried_from: Option<String>,
+}
+
+impl JobView {
+    /// Returns a short view of the job for `flow_status`: no resources, and short texts.
+    fn summary(&self) -> Value {
+        let mut view = json!({
+            "id": self.id,
+            "status": self.status,
+            "prompt": clip(&self.prompt),
+        });
+        for (key, value) in [
+            ("name", self.name.as_deref()),
+            ("mode", self.mode.as_deref()),
+            (
+                "progress",
+                self.progress
+                    .as_deref()
+                    .filter(|_| !self.status.is_terminal()),
+            ),
+        ] {
+            if let Some(value) = value {
+                view[key] = json!(value);
+            }
+        }
+        if let Some(files) = &self.files {
+            view["files"] = json!(files);
+        }
+        if let Some(error) = &self.error {
+            view["error"] = json!(clip(error));
+        }
+        view
+    }
 }
 
 impl From<&Job> for JobView {
@@ -489,6 +541,22 @@ impl JobQueue {
             .iter()
             .filter_map(|id| st.jobs.get(id).map(JobView::from))
             .collect()
+    }
+
+    /// Returns short views of the active jobs and of the newest finished jobs, newest first,
+    /// and the number of finished jobs that the list omits.
+    pub(crate) async fn summaries(&self) -> (Vec<Value>, usize) {
+        let jobs = self.list().await;
+        let (active, finished): (Vec<_>, Vec<_>) =
+            jobs.into_iter().partition(|job| !job.status.is_terminal());
+        let omitted = finished.len().saturating_sub(STATUS_FINISHED_LIMIT);
+        let shown = active
+            .iter()
+            .rev()
+            .chain(finished.iter().rev().take(STATUS_FINISHED_LIMIT))
+            .map(JobView::summary)
+            .collect();
+        (shown, omitted)
     }
 
     /// Returns true when a queued or running job exists.

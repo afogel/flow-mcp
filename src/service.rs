@@ -29,6 +29,7 @@ use crate::queue::{JobKind, JobQueue, JobRunner, JobView, SceneParams, WaitParam
 use crate::scenes::{
     self, ScenesAction, ScenesParams, VideoAction, VideoParams, write_could_have_happened,
 };
+use crate::style_packs;
 use crate::tile_menu::PageHold;
 use crate::upload::{local_upload_paths, upload_project_files};
 use crate::voices::{self, VoicePreviewParams};
@@ -223,7 +224,7 @@ impl FlowService {
         } else {
             Some(self.engine.activity().await)
         };
-        let (flow_st, jobs, looks_res, downloads_res) = tokio::join!(
+        let (flow_st, (jobs, jobs_omitted), looks_res, downloads_res) = tokio::join!(
             async {
                 if local {
                     json!({"observed": false, "authentication": "not_checked", "source": "local_runtime"})
@@ -233,9 +234,10 @@ impl FlowService {
             },
             async {
                 if local {
-                    Value::Null
+                    (Value::Null, 0)
                 } else {
-                    json!(self.queue.list().await)
+                    let (jobs, omitted) = self.queue.summaries().await;
+                    (json!(jobs), omitted)
                 }
             },
             async {
@@ -255,6 +257,7 @@ impl FlowService {
         Ok(json!({
             "flow": flow_st,
             "jobs": jobs,
+            "jobs_omitted": jobs_omitted,
             "engine": ENGINE_NAME,
             "local": local,
             "details_omitted": local,
@@ -283,7 +286,14 @@ impl FlowService {
 
     /// Saves any supplied character look in SQLite, appends it to `prompt`, and queues the job.
     pub(crate) async fn generate(&self, req: GenerateParams) -> Result<JobView> {
-        generation::generation_mode(req.mode.as_deref())?;
+        let mode = generation::generation_mode(req.mode.as_deref())?;
+        if let Some(pack) = &req.style_pack {
+            anyhow::ensure!(!pack.trim().is_empty(), "style_pack must contain text");
+            anyhow::ensure!(
+                mode == "image",
+                "style_pack works only with mode \"image\": Flow does not accept style packs for video. Make a styled image, then animate it with mode \"video\" and the image as a start frame"
+            );
+        }
         let mut scene = SceneParams {
             prompt: req.prompt,
             mode: req.mode,
@@ -297,6 +307,7 @@ impl FlowService {
             character_look: req.character_look,
             asset_ids: req.asset_ids,
             characters: req.characters,
+            style_pack: req.style_pack,
             video_type: req.video_type,
             duration: req.duration,
             resolution: req.resolution,
@@ -522,6 +533,7 @@ impl FlowService {
                     && req.kind.is_none()
                     && req.collection.is_none()
                     && req.limit.is_none()
+                    && req.refresh.is_none()
                     && req.resolve_urls.is_none(),
                 "List filters apply only to flow_assets list"
             );
@@ -545,6 +557,17 @@ impl FlowService {
         }
         anyhow::ensure!(req.files.is_none(), "Use files with flow_assets upload");
         let _activity = self.engine.activity().await;
+        if req
+            .kind
+            .as_deref()
+            .is_some_and(style_packs::is_style_pack_kind)
+        {
+            return style_packs::list_style_packs(&self.engine, &req).await;
+        }
+        if req.refresh == Some(true) {
+            let _execution = self.queue.try_lock_execution()?;
+            assets::reload_open_project(&self.engine).await?;
+        }
         let list = assets::list_assets(&self.engine, &req).await?;
         Ok(json!({ "count": list.len(), "assets": list }))
     }
@@ -598,7 +621,7 @@ impl FlowService {
     /// Downloads the asset matching `req.match` into `<home>/downloads` and records it in SQLite.
     pub(crate) async fn download(&self, req: DownloadParams) -> Result<DownloadRecord> {
         let _activity = self.engine.activity().await;
-        download::download_asset(&self.engine, &self.db, &req.r#match).await
+        download::download_asset(&self.engine, &self.db, &self.queue, &req).await
     }
 
     /// Resolves one download record by row `id` or latest `asset_id` for inspection or chunk reads.

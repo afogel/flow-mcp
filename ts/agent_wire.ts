@@ -40,6 +40,8 @@ export interface AgentWireFormat {
   user: Fields;
   /** Fields of a character reference in a user message. */
   character: Fields;
+  /** Fields of a style pack reference in a user message. Builds without style packs omit it. */
+  stylePack?: Fields;
   /** Fields of the decoded Agent reply. */
   reply: Fields;
   /** Fields of a permission card. */
@@ -221,6 +223,10 @@ export function adaptAgentWire(
         const decodedUser = receive(user, format.user);
         if (Array.isArray(decodedUser.Uy)) {
           decodedUser.Uy = decodedUser.Uy.map((reference) => receive(reference, format.character));
+        }
+        const { stylePack } = format;
+        if (stylePack && Array.isArray(decodedUser.stylePacks)) {
+          decodedUser.stylePacks = decodedUser.stylePacks.map((reference) => receive(reference, stylePack));
         }
         const decodedReply = receive(reply, format.reply);
         decodedReply.Oh = blocks(decodedReply.Oh, format);

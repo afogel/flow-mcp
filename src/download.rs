@@ -6,13 +6,13 @@
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::time::Duration;
 use url::Url;
 
-use crate::assets::{FlowAsset, resolve_asset};
+use crate::assets::{DownloadParams, FlowAsset, reload_open_project, resolve_asset};
 use crate::config::downloads_dir;
 use crate::db::{DownloadRecord, FlowDb, NewDownloadRecord};
 use crate::engine::{ChromeEngine, DEFAULT_CHROME_UA};
@@ -21,6 +21,9 @@ use crate::media_files::{
     validate_content_type_header, validate_downloaded_file,
 };
 use crate::platform::create_private_dir_all;
+use crate::project::ensure_signed_in_flow_page;
+use crate::project_route::project_id_from_url;
+use crate::queue::JobQueue;
 
 /// Default upper bound for one downloaded file, including streamed transfers.
 const DEFAULT_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -557,6 +560,61 @@ pub(crate) async fn download_resolved_asset(
     project_id: Option<String>,
     project_title: Option<String>,
 ) -> Result<DownloadRecord> {
+    save_resolved_asset(engine, db, target, (project_id, project_title), None).await
+}
+
+/// Returns the folder and file name for `save_as`, inside `stage_dir`.
+///
+/// `save_as` is relative to `stage_dir`. An absolute path, a drive prefix, and `..` are
+/// refused, so that all downloads stay in `<home>/downloads`. A name without an extension
+/// gets the extension of `natural`.
+fn save_as_target(stage_dir: &Path, raw: &str, natural: &str) -> Result<(PathBuf, String)> {
+    let path = Path::new(raw.trim());
+    anyhow::ensure!(
+        path.components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            && matches!(path.components().next_back(), Some(Component::Normal(_))),
+        "save_as must be a relative file path in the downloads folder, without '..'"
+    );
+    let full = stage_dir.join(path);
+    let name = full
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.trim().is_empty())
+        .context("save_as must end with a file name")?;
+    let name = match (
+        Path::new(name).extension(),
+        Path::new(natural).extension().and_then(|e| e.to_str()),
+    ) {
+        (None, Some(ext)) => format!("{name}.{ext}"),
+        _ => name.to_string(),
+    };
+    let dir = full
+        .parent()
+        .map_or_else(|| stage_dir.to_path_buf(), Path::to_path_buf);
+    Ok((dir, name))
+}
+
+/// Moves the finished download to `dest`, and copies it when `dest` is on another volume.
+async fn move_download(temp_path: &Path, dest: &Path) -> Result<()> {
+    if tokio::fs::rename(temp_path, dest).await.is_ok() {
+        return Ok(());
+    }
+    let copied = tokio::fs::copy(temp_path, dest).await;
+    let _ = tokio::fs::remove_file(temp_path).await;
+    copied
+        .map(|_| ())
+        .with_context(|| format!("Failed to save download to {}", dest.display()))
+}
+
+/// Downloads `target` to the downloads folder, or to `save_as`, and records it in SQLite.
+async fn save_resolved_asset(
+    engine: &ChromeEngine,
+    db: &FlowDb,
+    target: &FlowAsset,
+    (project_id, project_title): (Option<String>, Option<String>),
+    save_as: Option<&str>,
+) -> Result<DownloadRecord> {
     download_byte_limit()?;
     let label = if target.name.is_empty() {
         &target.id
@@ -653,19 +711,29 @@ pub(crate) async fn download_resolved_asset(
         }
     };
 
-    let filename = natural_asset_filename(
+    let natural = natural_asset_filename(
         target,
         &effective_kind,
         &media_url,
         content_type.as_deref(),
         disposition.as_deref(),
     );
-    let dest = disambiguate_dest(db, &stage_dir, &filename, &target.id).await;
-
-    if let Err(e) = tokio::fs::rename(&temp_path, &dest).await {
+    let (dest_dir, filename) = match save_as.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match save_as_target(&stage_dir, raw, &natural) {
+            Ok(found) => found,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                return Err(e);
+            }
+        },
+        None => (stage_dir.clone(), natural.clone()),
+    };
+    if let Err(e) = create_private_dir_all(&dest_dir) {
         let _ = tokio::fs::remove_file(&temp_path).await;
-        return Err(e).with_context(|| format!("Failed to save download to {}", dest.display()));
+        return Err(e).with_context(|| format!("Cannot make folder {}", dest_dir.display()));
     }
+    let dest = disambiguate_dest(db, &dest_dir, &filename, &target.id).await;
+    move_download(&temp_path, &dest).await?;
 
     let file_path = resolve_stored_path(&dest);
     let file_name = dest
@@ -691,13 +759,88 @@ pub(crate) async fn download_resolved_asset(
     .await
 }
 
-/// Resolves the matched Flow asset, downloads it to `<home>/downloads`, and records it in SQLite.
+/// Returns a download target for a media ID that the project store does not show.
+///
+/// The media can come from the Flow Agent page or from another project. The lookup also
+/// tells a media item that is still rendering from one that Flow did not make.
+async fn media_target(
+    engine: &ChromeEngine,
+    media_id: &str,
+) -> Result<(FlowAsset, Option<String>, Option<String>)> {
+    anyhow::ensure!(
+        (16..=128).contains(&media_id.len())
+            && media_id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
+        "No asset matches '{media_id}' in the active project"
+    );
+    let result = engine
+        .call_flow_async("lookupMedia", json!([[{ "media_id": media_id }]]))
+        .await?;
+    let state = &result["media"][0];
+    match state["status"].as_str() {
+        Some("done") => {}
+        Some("pending") => anyhow::bail!(
+            "Media '{media_id}' is still rendering. Wait (for example, flow_agent action \"wait\"), then download again"
+        ),
+        Some("not_found") => anyhow::bail!(
+            "No asset or media matches '{media_id}'. Flow has no media with this ID. If the ID comes from a Flow Agent turn, Flow usually did not make the media because it refused the prompt, and it charged no credits"
+        ),
+        _ => anyhow::bail!(
+            "No asset matches '{media_id}', and the media lookup failed: {}",
+            state["error"].as_str().unwrap_or("unknown")
+        ),
+    }
+    let asset: FlowAsset = serde_json::from_value(json!({
+        "id": state["asset_id"].as_str().unwrap_or(media_id),
+        "name": "",
+        "kind": state["media_kind"].as_str().unwrap_or("image"),
+        "primary_media_id": media_id,
+    }))?;
+    let project_id = state["project_id"].as_str().map(str::to_string);
+    Ok((asset, project_id, None))
+}
+
+/// Resolves the matched Flow asset, downloads it, and records it in SQLite.
+///
+/// When no asset matches, the project opens again (if no job is active) to read assets
+/// that the Flow Agent made, and then the match is tried as a media ID. When the main page
+/// shows no project (the Flow Agent works in its own page), the match must be a media ID.
 pub(crate) async fn download_asset(
     engine: &ChromeEngine,
     db: &FlowDb,
-    match_str: &str,
+    queue: &JobQueue,
+    req: &DownloadParams,
 ) -> Result<DownloadRecord> {
-    let (target, project_id, project_title) =
-        resolve_asset(engine, match_str, false, "flow_download").await?;
-    download_resolved_asset(engine, db, &target, project_id, project_title).await
+    let match_str = req.r#match.trim();
+    let save_as = req.save_as.as_deref();
+    let url = engine.current_url().await.unwrap_or_default();
+    if project_id_from_url(&url).is_none() {
+        ensure_signed_in_flow_page(engine).await?;
+        let (target, project_id, project_title) = media_target(engine, match_str)
+            .await
+            .context("No Flow project is open. Open it with flow_projects, or use a media ID")?;
+        return save_resolved_asset(engine, db, &target, (project_id, project_title), save_as)
+            .await;
+    }
+    let found = match resolve_asset(engine, match_str, false, "flow_download").await {
+        Ok(found) => found,
+        Err(miss) if miss.to_string().starts_with("No asset matches") => {
+            let mut again = None;
+            if let Ok(_execution) = queue.try_lock_execution()
+                && reload_open_project(engine).await.is_ok()
+            {
+                again = resolve_asset(engine, match_str, false, "flow_download")
+                    .await
+                    .ok();
+            }
+            match again {
+                Some(found) => found,
+                None => media_target(engine, match_str).await?,
+            }
+        }
+        Err(other) => return Err(other),
+    };
+    let (target, project_id, project_title) = found;
+    save_resolved_asset(engine, db, &target, (project_id, project_title), save_as).await
 }

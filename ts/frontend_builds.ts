@@ -531,6 +531,51 @@ export interface FrontendBuild {
   promptItems: PromptItemsFormat;
   /** Request formats of the managed operations. */
   operations: FrontendFormats;
+  /** Browser exports of the Agent mode store. Builds without Agent modes omit it. */
+  agentMode?: AgentModeFormat;
+  /** Native names for the style packs of the account. Builds without style packs omit it. */
+  stylePacks?: StylePackFormat;
+}
+
+/** Native names that build a style pack reference and change the prompt box items. */
+export interface StylePackFormat {
+  /** Export that builds a reference from `{ [id]: string, handle, displayName }`. */
+  reference: string;
+  /** Field of a reference with the style pack ID. */
+  id: string;
+  /** Method of the prompt store that adds one item: `({ [item]: reference, source })`. */
+  add: string;
+  /** Method of the prompt store that removes one item: `({ id })`. */
+  remove: string;
+  /** Field of the `add` argument with the reference. */
+  item: string;
+}
+
+/**
+ * Browser exports of the Agent mode store and the Deep thinking quota.
+ *
+ * Flow keeps the mode of each Agent session in browser storage. The Agent transport reads it
+ * when it sends a turn: `standard` (Gemini Hydrogen) or `max` (Deep thinking, Gemini Neon).
+ */
+export interface AgentModeFormat {
+  /** Injection token of the mode store. */
+  store: string;
+  /** Function that sets the mode of one session: `(store, { sessionId, mode })`. */
+  setSession: string;
+  /** Function that sets the default mode and the mode of one session: `(store, { sessionId, mode })`. */
+  setDefault: string;
+  /** Function that gives the mode that a turn uses: `(store, sessionId)`. */
+  effective: string;
+  /** Injection token of the Deep thinking quota service. */
+  quota: string;
+  /** Signal on the quota service with the quota state. */
+  quotaView: string;
+  /** Signal on the quota service that is true when the quota is used up. */
+  exhausted: string;
+  /** Remaining percent in the quota state. */
+  percent: string;
+  /** Reset time in the quota state. */
+  resetsAt: string;
 }
 
 /** Build label and verified formats of one build. Each `ts/frontend_<month><day>.ts` file exports one entry. */
@@ -730,6 +775,11 @@ export function promptItemsFormat(): PromptItemsFormat | undefined {
 export function uploadMediaFields(): { uploaded: string; uploadSource: string } | null {
   const media = snapshotFormat()?.media;
   return media ? { uploaded: media.uploaded, uploadSource: media.uploadSource } : null;
+}
+
+/** Returns the Agent mode exports of the active build, or undefined when the build has no Agent modes. */
+export function agentModeFormat(): AgentModeFormat | undefined {
+  return frontendBuild(readBuildLabel())?.agentMode;
 }
 
 /** Returns the verified snapshot field descriptors for the active build. */

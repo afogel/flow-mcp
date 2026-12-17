@@ -57,6 +57,10 @@ pub(crate) struct GenerateParams {
     pub(crate) asset_ids: Option<Vec<String>>,
     /// Existing character IDs or names to attach to video or image generation.
     pub(crate) characters: Option<Vec<String>>,
+    /// Name, handle, or ID of one account style pack, such as "Golden hour", for a
+    /// consistent look. Only with `mode: "image"`. List them with `flow_assets`
+    /// `kind: "style_pack"`.
+    pub(crate) style_pack: Option<String>,
     /// Video generation mode (`"frames"` or `"ingredients"`).
     pub(crate) video_type: Option<String>,
     /// Video duration setting (for example `"5s"` or `"8s"`).
@@ -90,6 +94,17 @@ struct AssetWaitSpec<'a> {
     timeout_secs: u64,
     /// Compact submission diagnostics included in progress updates.
     submit_summary: &'a str,
+    /// Failure notices that the page showed before submission.
+    notices_before: &'a [String],
+}
+
+/// Reads the snackbar texts that tell of a failed or refused generation.
+async fn generation_notices(engine: &ChromeEngine) -> Vec<String> {
+    let value = engine
+        .call_flow_js("generationNotices", json!([]))
+        .await
+        .unwrap_or_default();
+    serde_json::from_value(value).unwrap_or_default()
 }
 
 /// Returns the settings mode (`"image"` or `"video"`) for the `mode` parameter of a job.
@@ -166,6 +181,7 @@ async fn apply_generation_controls(
         "prompt": scene.prompt,
         "asset_ids": scene.asset_ids,
         "characters": scene.characters,
+        "style_pack": scene.style_pack,
         "video_type": scene.video_type,
         "duration": scene.duration,
         "resolution": scene.resolution,
@@ -245,6 +261,12 @@ async fn apply_generation_controls(
             .get("detail")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty());
+        anyhow::ensure!(
+            err != "direct_command_not_active",
+            "direct_command_not_active: The Agent-first prompt box has no /image, /video, or \
+             /animate command, so Start generation would send an Agent turn. The job did not \
+             submit and used no credits."
+        );
         match detail {
             Some(d) => anyhow::bail!(
                 "Failed to find an enabled Create or Generate button in the Flow UI: {} ({})",
@@ -443,6 +465,14 @@ async fn wait_for_new_assets(
             .collect();
 
         if new_ones.is_empty() {
+            let notices = generation_notices(engine).await;
+            if let Some(text) = notices.iter().find(|t| !spec.notices_before.contains(t)) {
+                anyhow::bail!(
+                    "generation_refused: Flow did not make the media and shows: \"{text}\". \
+                     Flow charges no credits for a refused generation. Change the prompt or \
+                     the reference images. Do not submit the same request again."
+                );
+            }
             let new_tiles: Vec<&FlowAsset> = snap
                 .assets
                 .iter()
@@ -633,6 +663,7 @@ pub(crate) async fn run_generation(
     let before: HashSet<String> = snap.assets.into_iter().map(|a| a.id).collect();
     let expected_count = scene.count.unwrap_or(2).clamp(1, 4) as usize;
 
+    let notices_before = generation_notices(engine).await;
     let mut net_rx = engine.subscribe_network().await?;
     let submit_res = apply_generation_controls(engine, scene, true).await?;
     let submit_summary = format_submit_progress("submitted generation", &submit_res);
@@ -647,6 +678,7 @@ pub(crate) async fn run_generation(
             expected_count,
             timeout_secs: 420,
             submit_summary: &submit_summary,
+            notices_before: &notices_before,
         },
         &mut net_rx,
         &on_progress,
@@ -762,6 +794,7 @@ pub(crate) async fn run_edit(
         count: Some(1),
         ..Default::default()
     };
+    let notices_before = generation_notices(engine).await;
     let mut net_rx = engine.subscribe_network().await?;
     // The edit job selects these settings, and the edit page does not show all of them.
     let submit_res = apply_generation_controls(engine, &scene, false).await?;
@@ -781,6 +814,7 @@ pub(crate) async fn run_edit(
             expected_count: 1,
             timeout_secs: 420,
             submit_summary: &submit_summary,
+            notices_before: &notices_before,
         },
         &mut net_rx,
         &on_progress,

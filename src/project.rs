@@ -648,7 +648,7 @@ async fn list_projects(engine: &ChromeEngine) -> Result<Value> {
 }
 
 /// Opens a Flow project by `id` or `title` and binds the project store.
-async fn open_project(
+pub(crate) async fn open_project(
     engine: &ChromeEngine,
     id: Option<&str>,
     title: Option<&str>,

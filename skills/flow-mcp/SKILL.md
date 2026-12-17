@@ -40,10 +40,13 @@ The profile is saved in `<home>/chrome-profile`. Later sessions do not need a si
 | Edit an asset | `flow_edit` |
 | Extend or trim a video, scenes | `flow_video`, `flow_scenes` |
 | Characters and voices | `flow_voices`, `flow_character`, `flow_character_edit`, `flow_characters`, `flow_voice_preview` |
+| Style packs (preset looks) | `flow_assets` with `kind: "style_pack"`, then `style_pack` in `flow_generate` (images) or `style_packs` in `flow_agent` |
 | Flow Agent chat | `flow_agent` (each call needs `project_id`) |
 | Files | `flow_assets`, `flow_download`, `flow_downloads`, `flow_collections`, `flow_rename`, `flow_trash` |
 
 Read `references/tools.md` for parameters and examples.
+
+For a story with the same people in many shots (a short drama, an ad, a series), follow `references/production.md`. It shows the order: Flow characters with voices, Agent memory cards, keyframes, clips, waits, downloads, and assembly. Flow characters keep the face, clothes, and voice the same in each shot.
 
 ## 5. Wait for jobs
 
@@ -55,10 +58,20 @@ Read `references/tools.md` for parameters and examples.
 
 Do not submit many jobs at the same time. Submit the next job after the first job ends, unless the user asks for a batch.
 
+For a Flow Agent turn, call `flow_agent` with `{"action": "wait", "project_id": "...", "session_id": "..."}`. One call waits about 45 seconds. Read `wait.state`:
+
+- `needs_response`: answer the item in `turn.pending_actions` with `respond`.
+- `working`: call `wait` again.
+- `finished`: the turn and all of its media are finished. Each media item has a `status`: `done` (download it with `flow_download` and its `media_id`), or `not_created` (Flow refused it and charged no credits).
+
+You can also add `"wait": true` to `create_session`, `send_message`, or `respond`.
+
 ## 6. Credit safety
 
 - Generation, edit, extend, and character jobs use credits. Before a batch of more than 4 outputs, tell the user the count.
 - If a job fails with "unusual activity", Flow blocked the request and did not charge credits. Do not retry more than one time. Report it to the user.
+- If a job fails with `generation_refused`, or Agent media is `not_created`, Flow refused the prompt or a reference image under its content policy. Flow charges no credits. Do not send the same request again: change the words, or use a different keyframe.
+- `flow_status` gives `flow.credits`, and the Agent `wait` result gives `credits`, when the main page has the project open (`flow_projects` `open`). Compare the value before and after a batch.
 - Do not use `--headless`. Flow can reject generations from headless Chrome.
 - Only one `flow-mcp` process can use a Chrome profile. If you see a lock error, ask the user to close the other process.
 

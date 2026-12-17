@@ -405,6 +405,18 @@ impl ChromeEngine {
         }
     }
 
+    /// Clears an unresolved outcome with the reason `reason` after a read confirmed the state.
+    pub(crate) fn clear_idle_block_matching(&self, reason: &str) {
+        let matches = self
+            .activity_state
+            .blocked
+            .lock()
+            .is_ok_and(|blocked| blocked.as_deref() == Some(reason));
+        if matches {
+            self.clear_idle_block();
+        }
+    }
+
     /// Clears an unresolved outcome after a later change completed with a confirmed result.
     pub(crate) fn clear_idle_block(&self) {
         let had_block = match self.activity_state.blocked.lock() {

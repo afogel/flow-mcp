@@ -10,6 +10,7 @@ import {
   ensureManualComposer,
   settingsOpen,
 } from "./composer";
+import { agentFirstLayout, directCommandFor } from "./direct_command";
 import { delay, elText, hoverProbe, isVisibleEnabled } from "./dom";
 import { matchModelOption } from "./model_picker";
 import { runtimeState } from "./state";
@@ -415,8 +416,16 @@ export async function setupGeneration(
   const settings: Record<string, SettingStatus> = {};
 
   if (!onEditPage) {
-    const textbox = await ensureManualComposer();
-    if (!textbox) return { ok: false, error: "manual_prompt_not_ready" };
+    // In the Agent-first layout the "/" command chip selects the mode and the video type.
+    const direct = agentFirstLayout();
+    const textbox = await ensureManualComposer(directCommandFor(cfg.mode, cfg.video_type));
+    if (!textbox) {
+      return { ok: false, error: direct ? "direct_command_not_ready" : "manual_prompt_not_ready" };
+    }
+    if (direct) {
+      settings.mode = "set";
+      if (cfg.video_type) settings.video_type = "set";
+    }
     await ensureLViewCapture(true);
 
     const settingsBtn = document.querySelector(
@@ -436,18 +445,20 @@ export async function setupGeneration(
     const mode = String(cfg.mode || "video").toLowerCase();
     const wantImageMode =
       mode === "image" || mode === "character" || mode === "scene";
-    choose(
-      "mode",
-      "Mode",
-      wantImageMode
-        ? /\b(image|images|create image)\b/i
-        : /\b(video|videos|create video)\b/i,
-      settingsScope(),
-    );
-    await delay(140);
+    if (!direct) {
+      choose(
+        "mode",
+        "Mode",
+        wantImageMode
+          ? /\b(image|images|create image)\b/i
+          : /\b(video|videos|create video)\b/i,
+        settingsScope(),
+      );
+      await delay(140);
+    }
 
     try {
-      if (cfg.video_type && mode === "video") {
+      if (!direct && cfg.video_type && mode === "video") {
         const vt = String(cfg.video_type).trim();
         const vtRe = /ingredient/i.test(vt)
           ? /\bingredients?\b/i

@@ -5,6 +5,7 @@
 
 mod agent;
 mod agent_settings;
+mod agent_view;
 mod assets;
 mod auth;
 mod background;
@@ -36,6 +37,7 @@ mod project_store;
 mod queue;
 mod scenes;
 mod service;
+mod style_packs;
 mod tile_menu;
 mod upload;
 mod voices;

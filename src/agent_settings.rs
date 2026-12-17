@@ -17,6 +17,17 @@ enum ConfirmPolicy {
     Never,
 }
 
+/// Flow Agent mode. Flow keeps the mode of each session and a default mode in the browser profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AgentMode {
+    /// Quick generation, brainstorming, and everyday edits (Gemini Hydrogen).
+    Standard,
+    /// Multi-step videos, code, web research, and voiceovers (Gemini Neon). It has a quota.
+    /// When the quota is used up, Flow uses Standard.
+    DeepThinking,
+}
+
 /// Changes to the default generation settings for one media type.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -133,6 +144,8 @@ pub(crate) struct AgentSettingsPatch {
     video_defaults: Option<GenerationDefaultsPatch>,
     /// Create, update, or delete one memory card.
     memory: Option<MemoryPatch>,
+    /// Default Agent mode for new sessions. Flow keeps it in the browser profile, not in the project.
+    agent_mode: Option<AgentMode>,
 }
 
 impl AgentSettingsPatch {
@@ -142,7 +155,8 @@ impl AgentSettingsPatch {
             self.confirm_before_generating.is_some()
                 || self.image_defaults.is_some()
                 || self.video_defaults.is_some()
-                || self.memory.is_some(),
+                || self.memory.is_some()
+                || self.agent_mode.is_some(),
             "Supply at least one setting to update"
         );
         for defaults in [&self.image_defaults, &self.video_defaults]
