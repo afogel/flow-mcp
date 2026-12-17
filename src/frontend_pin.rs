@@ -8,6 +8,7 @@
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +20,9 @@ use crate::frontend_snapshot::{
 
 /// Time limit for one CDP command that answers a paused request.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Time limit for upgrading a version 1 snapshot on disk to version 2 before serving a pinned page.
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Response headers that do not apply to a saved or changed body.
 const BODY_HEADERS: &[&str] = &["content-encoding", "content-length", "transfer-encoding"];
@@ -45,6 +49,8 @@ struct PinState {
     script_misses: u64,
     /// Unique URLs of recent script misses on the active pinned page, without query strings.
     missed_scripts: Vec<String>,
+    /// Legacy snapshot build labels that this process already tried to upgrade to version 2.
+    attempted_upgrades: BTreeSet<String>,
 }
 
 /// Saves verified Flow front-end builds and pins pages to them.
@@ -127,6 +133,65 @@ impl FrontendPin {
                 state.last_error = result.err().map(|error| format!("{error:#}"));
             });
         });
+    }
+
+    /// Upgrades a legacy version 1 snapshot on disk to version 2 before serving a pinned page.
+    ///
+    /// Attempts each build once per process and falls back to `snapshot` when upgrade fails.
+    async fn upgrade_legacy_snapshot(
+        self: &Arc<Self>,
+        snapshot: Arc<Snapshot>,
+        saved_html: String,
+    ) -> Arc<Snapshot> {
+        if snapshot.is_complete_v2() {
+            return snapshot;
+        }
+        let build = snapshot.manifest.build.clone();
+        {
+            let Ok(mut state) = self.state.lock() else {
+                return snapshot;
+            };
+            if state.capturing.is_some() || !state.attempted_upgrades.insert(build.clone()) {
+                return snapshot;
+            }
+            state.capturing = Some(build);
+        }
+        let page = LivePage {
+            build: snapshot.manifest.build.clone(),
+            url: snapshot.manifest.page_url.clone(),
+            html: saved_html,
+            headers: snapshot.manifest.page_headers.clone(),
+            base_url: snapshot.manifest.base_url.clone(),
+        };
+        let outcome = tokio::time::timeout(UPGRADE_TIMEOUT, capture(page)).await;
+        match outcome {
+            Ok(Ok(())) => {
+                self.update(|state| {
+                    state.capturing = None;
+                    state.last_error = None;
+                });
+                if let Ok(Some(upgraded)) = off_runtime(latest_verified).await
+                    && upgraded.is_complete_v2()
+                {
+                    return Arc::new(upgraded);
+                }
+                snapshot
+            }
+            Ok(Err(error)) => {
+                self.update(|state| {
+                    state.capturing = None;
+                    state.last_error = Some(format!("Legacy snapshot upgrade failed: {error:#}"));
+                });
+                snapshot
+            }
+            Err(_) => {
+                self.update(|state| {
+                    state.capturing = None;
+                    state.last_error = Some("Legacy snapshot upgrade timed out".to_string());
+                });
+                snapshot
+            }
+        }
     }
 }
 
@@ -267,6 +332,10 @@ impl PagePin {
         };
         let reader = Arc::clone(&snapshot);
         let saved_html = off_runtime(move || reader.page_html()).await??;
+        let snapshot = self
+            .shared
+            .upgrade_legacy_snapshot(snapshot, saved_html.clone())
+            .await;
         let html = pinned_html(&saved_html, &live_html, &snapshot.manifest.page_url, url)
             .context("Failed to merge the saved Flow page with the live session")?;
         let mut response_headers = snapshot.manifest.page_headers.clone();
