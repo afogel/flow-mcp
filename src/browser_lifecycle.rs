@@ -311,6 +311,14 @@ impl ChromeEngine {
         self.click_point(point).await
     }
 
+    /// Marks a provider mutation and activates the focused control with a trusted Enter key press.
+    pub(crate) async fn activate_focused_mutation(&self) -> Result<()> {
+        self.mark_mutation();
+        crate::tile_menu::press_enter(self).await?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        Ok(())
+    }
+
     /// Assigns local `files` to the `<input>` element matching `selector` through CDP `DOM.setFileInputFiles`.
     pub(crate) async fn upload_files(&self, selector: &str, files: &[String]) -> Result<()> {
         let sel_json = serde_json::to_string(selector)?;
