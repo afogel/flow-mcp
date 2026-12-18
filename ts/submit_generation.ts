@@ -4,9 +4,86 @@
 // Locate the enabled Flow generation submit button and compute its viewport click point.
 
 import { readAngularTooltip } from "./angular";
-import { findComposerWarning } from "./composer";
+import { closeSettingsAndMenus, findComposerWarning } from "./composer";
 import { agentComposerSelector, directCommandGuard } from "./direct_command";
-import { delay, elText, isVisibleEnabled } from "./dom";
+import { delay, dismissOverlay, elText, isVisibleEnabled } from "./dom";
+
+/** Relative interior coordinates checked when locating an uncovered click point on a button. */
+const BUTTON_PROBE_RATIOS: ReadonlyArray<readonly [number, number]> = [
+  [0.5, 0.5],
+  [0.25, 0.5],
+  [0.75, 0.5],
+  [0.5, 0.25],
+  [0.5, 0.75],
+  [0.25, 0.25],
+  [0.75, 0.75],
+  [0.25, 0.75],
+  [0.75, 0.25],
+];
+
+/** Returns a compact tag, id, and class summary for an element that occluded the submit button. */
+function describeElement(el: Element | null): string | null {
+  if (!el) return null;
+  const tag = (el.tagName || "unknown").toLowerCase();
+  const id = el.id ? `#${el.id}` : "";
+  const classes =
+    typeof el.className === "string"
+      ? el.className
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((c) => `.${c}`)
+          .join("")
+      : "";
+  return `${tag}${id}${classes}`.slice(0, 64);
+}
+
+/** Finds an uncovered interior viewport point for `btn`, or falls back to its center hit result. */
+function probeButtonPoint(
+  btn: HTMLElement,
+): { x: number; y: number; hit: Element | null; inside: boolean } | null {
+  const r = btn.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0)) return null;
+  let fallback: { x: number; y: number; hit: Element | null; inside: boolean } | null = null;
+  for (const [rx, ry] of BUTTON_PROBE_RATIOS) {
+    const x = r.left + r.width * rx;
+    const y = r.top + r.height * ry;
+    const hit = document.elementFromPoint(x, y);
+    const inside = Boolean(hit && (hit === btn || btn.contains(hit)));
+    if (inside) return { x, y, hit, inside: true };
+    if (!fallback) fallback = { x, y, hit, inside: false };
+  }
+  return fallback;
+}
+
+/** Closes settings panels, backdrops, and dismissible banners that cover the submit button. */
+async function dismissSubmitBlocker(hit: Element | null): Promise<void> {
+  await closeSettingsAndMenus();
+  const banner = hit?.closest(
+    'flow-home-walkthrough-card, mat-mdc-snack-bar-container, #glue-cookie-notification-bar, .glue-cookie-notification-bar, .cdk-overlay-pane, [role="status"], [role="alert"]',
+  );
+  if (banner) {
+    const dismissBtn = Array.from(banner.querySelectorAll('button, [role="button"]')).find(
+      (el): el is HTMLElement => {
+        if (!isVisibleEnabled(el)) return false;
+        const label = (el.getAttribute("aria-label") || elText(el)).trim();
+        return /^(?:close|dismiss|skip|got it|ok|accept|no thanks)$/i.test(label);
+      },
+    );
+    if (dismissBtn) {
+      dismissBtn.click();
+      await delay(100);
+    }
+  }
+  await dismissOverlay();
+  const backdrops = document.querySelectorAll(".cdk-overlay-backdrop");
+  const topBackdrop = backdrops[backdrops.length - 1];
+  if (topBackdrop instanceof HTMLElement) {
+    topBackdrop.click();
+    await delay(100);
+  }
+}
 
 /** Finds the enabled Start generation button, uncovers it if needed, and returns its viewport point. */
 export async function submitGeneration(): Promise<unknown> {
@@ -17,55 +94,76 @@ export async function submitGeneration(): Promise<unknown> {
     btn: HTMLElement,
     method: string,
   ): Promise<unknown> {
-    btn.scrollIntoView({ block: "center", inline: "nearest" });
+    btn.scrollIntoView({ block: "center", inline: "center" });
     await delay(40);
-    let r = btn.getBoundingClientRect();
-    if (!(r.width > 0 && r.height > 0)) {
+    let probe = probeButtonPoint(btn);
+    if (!probe) {
       return {
         ok: false,
         error: "submit_button_zero_rect",
         detail: method,
       };
     }
-    let cx = r.left + r.width / 2;
-    let cy = r.top + r.height / 2;
-    let hit = document.elementFromPoint(cx, cy);
-    if (hit && hit !== btn && !btn.contains(hit)) {
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Escape",
-          code: "Escape",
-          keyCode: 27,
-          which: 27,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      await delay(120);
-      btn.scrollIntoView({ block: "center", inline: "nearest" });
+    for (let attempt = 0; attempt < 3 && !probe.inside; attempt += 1) {
+      await dismissSubmitBlocker(probe.hit);
+      btn.scrollIntoView({ block: "center", inline: "center" });
       await delay(40);
-      r = btn.getBoundingClientRect();
-      if (!(r.width > 0 && r.height > 0)) {
+      probe = probeButtonPoint(btn);
+      if (!probe) {
         return {
           ok: false,
           error: "submit_button_zero_rect",
           detail: method,
         };
       }
-      cx = r.left + r.width / 2;
-      cy = r.top + r.height / 2;
-      hit = document.elementFromPoint(cx, cy);
     }
     // The click must not send an Agent turn. Check the direct command again before the click.
     const lost = onEditPage ? null : directCommandGuard();
     if (lost) return { ok: false, error: lost, detail: method };
+    const hitTag = probe.hit ? probe.hit.tagName?.toLowerCase() || null : null;
+    const hitDetail = describeElement(probe.hit);
+    if (probe.inside) {
+      return {
+        ok: true,
+        method,
+        x: probe.x,
+        y: probe.y,
+        hit_tag: hitTag,
+        hit_detail: hitDetail,
+        hit_inside_btn: true,
+        activate_via_key: false,
+      };
+    }
+    if (!isVisibleEnabled(btn)) {
+      return {
+        ok: false,
+        error: "start_generation_disabled",
+        detail: hitDetail ?? method,
+      };
+    }
+    const blockingDialog = probe.hit?.closest(
+      '[role="dialog"], [role="alertdialog"], .mat-mdc-dialog-container',
+    );
+    if (!blockingDialog && btn.tagName === "BUTTON") {
+      btn.focus({ preventScroll: true });
+      await delay(30);
+      if (document.activeElement === btn) {
+        return {
+          ok: true,
+          method,
+          x: probe.x,
+          y: probe.y,
+          hit_tag: hitTag,
+          hit_detail: hitDetail,
+          hit_inside_btn: false,
+          activate_via_key: true,
+        };
+      }
+    }
     return {
-      ok: true,
-      method,
-      x: cx,
-      y: cy,
-      hit_tag: hit ? hit.tagName?.toLowerCase() || null : null,
-      hit_inside_btn: Boolean(hit && (hit === btn || btn.contains(hit))),
+      ok: false,
+      error: "submit_button_occluded",
+      detail: hitDetail ?? hitTag ?? method,
     };
   }
 

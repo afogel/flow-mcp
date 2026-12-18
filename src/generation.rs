@@ -279,7 +279,11 @@ async fn apply_generation_controls(
             ),
         }
     }
-    engine.click_mutation(&submit_res).await?;
+    if submit_res.get("activate_via_key").and_then(|v| v.as_bool()) == Some(true) {
+        engine.activate_focused_mutation().await?;
+    } else {
+        engine.click_mutation(&submit_res).await?;
+    }
     if let Some(obj) = submit_res.as_object_mut() {
         obj.insert("setup".to_string(), res);
         obj.insert("page_hidden".to_string(), json!(page_hidden));
@@ -306,7 +310,9 @@ fn format_submit_progress(prefix: &str, submit_res: &serde_json::Value) -> Strin
     let setup = submit_res.get("setup");
     let method = str_or(Some(submit_res), "method", "unknown");
     let hit_tag = str_or(Some(submit_res), "hit_tag", "none");
+    let hit_detail = str_or(Some(submit_res), "hit_detail", "none");
     let hit_inside_btn = bool_or(Some(submit_res), "hit_inside_btn");
+    let activate_via_key = bool_or(Some(submit_res), "activate_via_key");
     let page_hidden = bool_or(Some(submit_res), "page_hidden");
     let composer = str_or(setup, "composer", "unknown");
     let qa_mode = str_or(setup, "qa_mode", "unknown");
@@ -330,7 +336,7 @@ fn format_submit_progress(prefix: &str, submit_res: &serde_json::Value) -> Strin
         .unwrap_or_else(|| "none".to_string());
 
     format!(
-        "{prefix} (method={method}, composer={composer}, qa_mode={qa_mode}, prompt_tier={prompt_tier}, prompt_len={prompt_len}, settings_open={settings_open}, settings={settings}, hit_tag={hit_tag}, hit_inside_btn={hit_inside_btn}, page_hidden={page_hidden})"
+        "{prefix} (method={method}, composer={composer}, qa_mode={qa_mode}, prompt_tier={prompt_tier}, prompt_len={prompt_len}, settings_open={settings_open}, settings={settings}, hit_tag={hit_tag}, hit_detail={hit_detail}, hit_inside_btn={hit_inside_btn}, activate_via_key={activate_via_key}, page_hidden={page_hidden})"
     )
 }
 

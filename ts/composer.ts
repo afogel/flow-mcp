@@ -270,17 +270,31 @@ export async function closeSettingsAndMenus(): Promise<void> {
       await delay(80);
     }
   }
-  if (settingsOpen()) {
-    document.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "Escape",
-        code: "Escape",
-        keyCode: 27,
-        which: 27,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
+  for (let step = 0; step < 3; step += 1) {
+    if (
+      !settingsOpen() &&
+      !document.querySelector(".cdk-overlay-backdrop, .settings-content-overlay")
+    ) {
+      break;
+    }
+    const backdrops = document.querySelectorAll(".cdk-overlay-backdrop");
+    const backdrop = backdrops[backdrops.length - 1];
+    if (backdrop instanceof HTMLElement) {
+      backdrop.click();
+      await delay(80);
+    } else {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          code: "Escape",
+          keyCode: 27,
+          which: 27,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await delay(80);
+    }
   }
   for (let i = 0; i < 10; i += 1) {
     if (

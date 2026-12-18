@@ -233,7 +233,7 @@ async fn trash_in_view(engine: &ChromeEngine, id: &str) -> Result<bool> {
 }
 
 /// Sends one trusted key press of the Enter key to the focused control.
-async fn press_enter(engine: &ChromeEngine) -> Result<()> {
+pub(crate) async fn press_enter(engine: &ChromeEngine) -> Result<()> {
     for kind in ["keyDown", "keyUp"] {
         let mut params = json!({
             "type": kind,
