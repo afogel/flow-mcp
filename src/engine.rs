@@ -20,6 +20,7 @@ use crate::cookies::{
     NormalizedCookie, cookie_header_from_normalized, normalize_cookies, write_cookies_file,
 };
 use crate::frontend_pin::FrontendPin;
+use crate::mouse::{ClickTargetSize, PointerState, click_human, default_target_width, move_human};
 
 /// Browser engine identifier reported by status tools.
 pub(crate) const ENGINE_NAME: &str = "chrome-cdp";
@@ -117,6 +118,8 @@ pub(crate) struct ChromeEngine {
     pub(crate) pin: Option<Arc<FrontendPin>>,
     /// Atomic admission and idle transition state for this profile.
     pub(crate) activity_state: Arc<BrowserActivity>,
+    /// Last dispatched viewport pointer coordinates for trajectory generation.
+    pointer: Mutex<PointerState>,
 }
 
 impl ChromeEngine {
@@ -133,6 +136,7 @@ impl ChromeEngine {
             user_agent: Mutex::new(None),
             pin: crate::config::frontend_pin_enabled().then(FrontendPin::new),
             activity_state: BrowserActivity::new(),
+            pointer: Mutex::new(PointerState::default()),
         })
     }
 
@@ -140,6 +144,7 @@ impl ChromeEngine {
     pub(crate) async fn shutdown(&self) {
         let _guard = self.ensure_lock.lock().await;
         *self.user_agent.lock().await = None;
+        self.pointer.lock().await.reset();
         let active = {
             let mut inner = self.inner.lock().await;
             inner.take()
@@ -590,45 +595,11 @@ impl ChromeEngine {
         eval_runtime(cdp, &direct_expr, await_promise, timeout).await
     }
 
-    /// Dispatches a trusted CDP mouse move event at viewport coordinates `(x, y)`.
+    /// Moves the pointer along a human-like trajectory to viewport coordinates `(x, y)`.
     pub(crate) async fn mouse_move(&self, x: f64, y: f64) -> Result<()> {
         let cdp = self.active_cdp().await?;
-        dispatch_mouse_moved(&cdp, x, y).await
-    }
-
-    /// Dispatches a trusted CDP left mouse click sequence at viewport coordinates `(x, y)`.
-    pub(crate) async fn mouse_click(&self, x: f64, y: f64) -> Result<()> {
-        let cdp = self.active_cdp().await?;
-        dispatch_mouse_moved(&cdp, x, y).await?;
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        cdp.call(
-            "Input.dispatchMouseEvent",
-            json!({
-                "type": "mousePressed",
-                "x": x,
-                "y": y,
-                "button": "left",
-                "buttons": 1,
-                "clickCount": 1,
-                "pointerType": "mouse",
-            }),
-        )
-        .await?;
-        tokio::time::sleep(Duration::from_millis(35)).await;
-        cdp.call(
-            "Input.dispatchMouseEvent",
-            json!({
-                "type": "mouseReleased",
-                "x": x,
-                "y": y,
-                "button": "left",
-                "buttons": 0,
-                "clickCount": 1,
-                "pointerType": "mouse",
-            }),
-        )
-        .await?;
-        Ok(())
+        let mut pointer = self.pointer.lock().await;
+        move_human(&cdp, &mut pointer, x, y, default_target_width()).await
     }
 
     /// Dispatches a trusted CDP left click when `point` contains numeric `x` and `y` coordinates.
@@ -639,7 +610,11 @@ impl ChromeEngine {
         ) else {
             return Ok(false);
         };
-        self.mouse_click(x, y).await?;
+        let size = ClickTargetSize::from_value(point);
+        let cdp = self.active_cdp().await?;
+        let mut pointer = self.pointer.lock().await;
+        click_human(&cdp, &mut pointer, x, y, size).await?;
+        drop(pointer);
         tokio::time::sleep(Duration::from_millis(300)).await;
         Ok(true)
     }
@@ -697,6 +672,7 @@ impl ChromeEngine {
     pub(crate) async fn clear_session(&self) -> Result<()> {
         let _guard = self.ensure_lock.lock().await;
         *self.user_agent.lock().await = None;
+        self.pointer.lock().await.reset();
         let login = {
             let mut login_guard = self.login_chrome.lock().await;
             login_guard.take()
@@ -764,21 +740,6 @@ async fn apply_cdp_cookies(cdp: &CdpConnection, cookies: &[Value]) -> usize {
 async fn shutdown_active(a: ActiveChrome) {
     drop(a.cdp);
     a.managed.shutdown().await;
-}
-
-/// Dispatches a CDP `mouseMoved` event on `cdp` at viewport coordinates `(x, y)`.
-async fn dispatch_mouse_moved(cdp: &CdpConnection, x: f64, y: f64) -> Result<()> {
-    cdp.call(
-        "Input.dispatchMouseEvent",
-        json!({
-            "type": "mouseMoved",
-            "x": x,
-            "y": y,
-            "pointerType": "mouse",
-        }),
-    )
-    .await?;
-    Ok(())
 }
 
 /// Finds the file input that the expression returns and assigns the local files.

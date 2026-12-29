@@ -30,6 +30,7 @@ mod http;
 mod instance;
 mod mcp;
 mod media_files;
+mod mouse;
 mod platform;
 mod project;
 mod project_route;
